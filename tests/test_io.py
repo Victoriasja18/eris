@@ -257,7 +257,7 @@ def test_report_gene_id_matches_the_gff_and_fasta_ids(tmp_path):
     pipeline._gene_finder = GeneFinder(model=Model.Complete, whole_genome=False)
     report_ids = []
     for contig_id, sequence, _ in contigs:
-        _, _, _, features, _ = pipeline._process_contig((contig_id, Seq(sequence.decode())))
+        _, _, _, _, features, _ = pipeline._process_contig((contig_id, Seq(sequence.decode())))
         report_ids += [f.id for f in features]
     assert report_ids == gff_ids == faa_ids == fna_ids
 
