@@ -22,6 +22,7 @@ from eris.interval import IntervalBatch, Context, Strand, Interval
 from eris.constants import FeatureType, Orientation, Effect, DEFAULT_MAX_FLANK_DISTANCE
 from eris.copy_number import CopyNumber, assign_copy_numbers
 from eris.locus_ends import Ends, LocusEnds
+from eris.synonyms import SynonymResolver
 
 
 # DataClasses ----------------------------------------------------------------------------------------------------------
@@ -477,12 +478,13 @@ class Pipeline:
     for parallel contig processing.
     """
     __slots__ = ('target_db', '_gene_finder', 'flank_budget', 'locus_tolerance', '_executor', 'mode', 'min_coverage',
-                 'min_identity', 'max_flank_distance', 'graph')
+                 'min_identity', 'max_flank_distance', 'graph', 'synonyms')
     _THREAD_LOCAL = thread_local()
 
     def __init__(self, target_db: 'TargetDatabase', flank_budget: int = 3, locus_tolerance: int = 0,
                  max_workers: Optional[int] = None, mode: str = 'variant', min_coverage: float = 0.30,
-                 min_identity: float = 0.0, max_flank_distance: Optional[int] = DEFAULT_MAX_FLANK_DISTANCE):
+                 min_identity: float = 0.0, max_flank_distance: Optional[int] = DEFAULT_MAX_FLANK_DISTANCE,
+                 synonyms: Optional[SynonymResolver] = None):
         """
         Initialize the Pipeline.
 
@@ -496,6 +498,8 @@ class Pipeline:
             min_identity: Minimum target identity for a locus target to be reported.
             max_flank_distance: Max distance (bp) from a target to a flank, on its own contig or across the graph;
                 None for no limit.
+            synonyms: If given, synonymous IS targets are renamed to the first-seen name of their group before locus
+                building, so e.g. IS1A and IS1B hits of one insertion can be stitched together.
         """
         self.target_db = target_db
         self.flank_budget = flank_budget
@@ -505,6 +509,7 @@ class Pipeline:
         self.min_identity = min_identity
         self.max_flank_distance = max_flank_distance
         self.graph: Optional[AssemblyGraph] = None  # the assembly graph of the genome last run, set by __call__
+        self.synonyms = synonyms
         self._gene_finder = GeneFinder(model=Model.Complete, whole_genome=False)
         self._executor = ThreadPoolExecutor(max_workers=max_workers)
 
@@ -561,7 +566,7 @@ class Pipeline:
                 if out:
                     out.write_global_genes(contig_id, bytes(genome[contig_id]), genes)
             if a_batch:
-                alignments[contig_id] = a_batch
+                alignments[contig_id] = self.synonyms.rename(a_batch) if self.synonyms else a_batch
 
         self.graph = graph = AssemblyGraph.from_genome(genome)
         topology_engine = TopologyEngine(graph, genome.contig_depths, mode=self.mode)
