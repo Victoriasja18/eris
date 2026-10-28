@@ -24,6 +24,7 @@ from eris.relation import End, Relation, StartSite, relate, same_strand
 from eris.start_site import read_start_site
 from eris.copy_number import CopyNumber, assign_copy_numbers
 from eris.locus_ends import Ends, LocusEnds
+from eris.synonyms import SynonymResolver
 
 
 # DataClasses ----------------------------------------------------------------------------------------------------------
@@ -519,13 +520,14 @@ class Pipeline:
     for parallel contig processing.
     """
     __slots__ = ('target_db', '_gene_finder', 'flank_budget', 'locus_tolerance', '_executor', 'mode', 'min_coverage',
-                 'min_identity', 'max_flank_distance', 'graph', 'overlap_gene_fraction')
+                 'min_identity', 'max_flank_distance', 'graph', 'overlap_gene_fraction', 'synonyms')
     _THREAD_LOCAL = thread_local()
 
     def __init__(self, target_db: 'TargetDatabase', flank_budget: int = 3, locus_tolerance: int = 0,
                  max_workers: Optional[int] = None, mode: str = 'variant', min_coverage: float = 0.30,
                  min_identity: float = 0.0, max_flank_distance: Optional[int] = DEFAULT_MAX_FLANK_DISTANCE,
-                 overlap_gene_fraction: Optional[float] = None):
+                 overlap_gene_fraction: Optional[float] = None,
+                 synonyms: Optional[SynonymResolver] = None):
         """
         Initialize the Pipeline.
 
@@ -543,6 +545,8 @@ class Pipeline:
                 target is the target's own gene: a passenger is INSIDE it, not disrupted, and a flank is skipped as a
                 piece of the target without using up the flank budget (#102). None to leave every crossing gene
                 crossing.
+            synonyms: If given, synonymous IS targets are renamed to the first-seen name of their group before locus
+                building, so e.g. IS1A and IS1B hits of one insertion can be stitched together.
         """
         self.target_db = target_db
         self.flank_budget = flank_budget
@@ -553,6 +557,7 @@ class Pipeline:
         self.max_flank_distance = max_flank_distance
         self.overlap_gene_fraction = overlap_gene_fraction
         self.graph: Optional[AssemblyGraph] = None  # the assembly graph of the genome last run, set by __call__
+        self.synonyms = synonyms
         self._gene_finder = GeneFinder(model=Model.Complete, whole_genome=False)
         self._executor = ThreadPoolExecutor(max_workers=max_workers)
 
@@ -615,7 +620,7 @@ class Pipeline:
                 if out:
                     out.write_global_genes(contig_id, bytes(genome[contig_id]), genes)
             if a_batch:
-                alignments[contig_id] = a_batch
+                alignments[contig_id] = self.synonyms.rename(a_batch) if self.synonyms else a_batch
 
         self.graph = graph = AssemblyGraph.from_genome(genome)
         topology_engine = TopologyEngine(graph, genome.contig_depths, mode=self.mode)
