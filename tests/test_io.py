@@ -6,10 +6,11 @@ from Bio import SeqIO
 from Bio.Seq import Seq
 from pyfgs import FaaWriter, FnaWriter, GeneFinder, Gff3Writer, Model
 
-from eris.constants import Strand
+from eris.constants import FeatureType, Orientation, Strand
 from eris.copy_number import CopyNumber
 from eris.io import GENE_SOURCE, OutputManager, ReportRow, format_contig_path, format_gff_line, format_identities, gene_id
-from eris.pipeline import GenomicFeature, LocationSegment, Locus, Pipeline
+from eris.interval import Context
+from eris.pipeline import FeatureRelation, GenomicFeature, LocationSegment, Locus, Pipeline
 
 
 def test_report_header_puts_target_identity_after_target():
@@ -276,3 +277,33 @@ def test_gff_notes_every_frameshift_of_a_pseudogene_as_pyfgs_does():
         f"ctg1\t{GENE_SOURCE}\tpseudogene\t100\t600\t1.30\t-\t0\tID=ctg1_100_600;"
         f"inference=ab initio prediction:{GENE_SOURCE};pseudogene=unknown;"
         "Note=Frameshift insertion at pos 120 (codon 7),Frameshift deletion at pos 300 (codon 67)\n")
+
+
+def _gene(contig, start, end, strand):
+    return GenomicFeature(f"{contig}_{start}_{end}", FeatureType.CDS, [LocationSegment(contig, start, end, strand)])
+
+
+def test_report_gff_holds_each_reported_gene_once_under_its_report_id(tmp_path):
+    up, inside = _gene("ctgA", 10, 400, Strand.REVERSE), _gene("ctgA", 900, 1500, Strand.FORWARD)
+    first = _locus("locus_1", ("ctgA", 800, 1600, Strand.FORWARD))
+    first.passengers = [FeatureRelation(inside, Context.INSIDE, 0, 0, Orientation.SAME)]
+    first.upstream_flanks = [FeatureRelation(up, Context.UPSTREAM, 400, 0, Orientation.OPPOSITE)]
+    # A second locus reporting the same flank must not repeat it
+    second = _locus("locus_2", ("ctgA", 2000, 2800, Strand.FORWARD))
+    second.upstream_flanks = [FeatureRelation(up, Context.UPSTREAM, 1600, 0, Orientation.OPPOSITE)]
+    with OutputManager(str(tmp_path / "out"), write_gff=True, write_faa=False, write_fna=False) as out:
+        out.write_locus_relations(first)
+        out.write_locus_relations(second)
+
+    lines = (tmp_path / "out_report.gff").read_text().splitlines()
+    assert lines[0] == "##gff-version 3"
+    assert [line.split("\t") for line in lines[1:]] == [
+        ["ctgA", "eris", "CDS", "11", "400", ".", "-", "0", "ID=ctgA_10_400"],
+        ["ctgA", "eris", "CDS", "901", "1500", ".", "+", "0", "ID=ctgA_900_1500"],
+    ]
+
+
+def test_report_gff_is_not_written_with_no_gff(tmp_path):
+    with OutputManager(str(tmp_path / "out"), write_gff=False, write_faa=False, write_fna=False) as out:
+        out.write_locus_relations(_locus("locus_1", ("ctgA", 0, 768, Strand.FORWARD)))
+    assert not (tmp_path / "out_report.gff").exists()
