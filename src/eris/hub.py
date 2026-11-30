@@ -106,16 +106,16 @@ class Hubs:
         contigs are read out of on their strands, -1 for the side they are read into. A link leaves from the end on
         that side of one of its contigs, so following edge orientation from it never turns back towards the hub, and
         goes to a contig outside the hub. Copy number walks out by these: each copy collapsed into the hub reaches an
-        anchor by one of them, wherever in the hub it leaves. Flank branches use `leaving_outermost` instead.
+        anchor by one of them, wherever in the hub it leaves. Flank branches leave by these too, but tell the links out
+        of the outermost contig (see `leaving_outermost`) from those out of the middle (see
+        `eris.locus_ends.LocusEnds`).
         """
         return [e for contig, strand in hub.contigs for e in self._links_out(contig, strand, side, hub)]
 
     def leaving_outermost(self, hub: RepeatHub, side: int) -> list[Edge]:
         """
         The links that leave a repeat hub on one side (see `leaving`), out of its outermost contig on that side only:
-        the first for `side` -1, the last for 1. Flank branches leave by these, where copy number uses the links out of
-        every contig in the hub: a link out of the middle of the hub enters one copy's stub of a target variant, so
-        its genes would be false flanks (#56).
+        the first for `side` -1, the last for 1. A flank branch along one of these is an outer branch (#56).
         """
         if not hub:
             return []

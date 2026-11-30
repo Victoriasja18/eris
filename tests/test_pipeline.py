@@ -248,12 +248,18 @@ def test_local_sequence_is_its_slice_of_the_contig():
 
 
 def _flank_builder(lengths, edges, gene_spans, mode='variant', **builder_args):
-    """gene_spans: contig -> (start, end) of its one gene, read on '+'; flanks are searched one gene deep."""
-    intervals = {c: IntervalBatch(np.array([s]), np.array([e]), np.array([Strand.FORWARD], dtype=np.int8))
-                 for c, (s, e) in gene_spans.items()}
-    features = {c: [GenomicFeature(f"gene_{c}", FeatureType.CDS, [LocationSegment(c, s, e, Strand.FORWARD)])]
-                for c, (s, e) in gene_spans.items()}
-    no_indels = {c: [SimpleNamespace(insertions=[], deletions=[])] for c in gene_spans}
+    """
+    gene_spans: contig -> (start, end) of its one gene, named gene_<contig>, or a list of them in start order, named
+    gene_<contig>_<n> from 1; all read on '+'. Flanks are searched one gene deep.
+    """
+    named = {c: [(f"gene_{c}", *spans)] if isinstance(spans, tuple) else
+             [(f"gene_{c}_{n}", s, e) for n, (s, e) in enumerate(spans, 1)] for c, spans in gene_spans.items()}
+    intervals = {c: IntervalBatch(np.array([s for _, s, _ in genes]), np.array([e for _, _, e in genes]),
+                                  np.array([Strand.FORWARD] * len(genes), dtype=np.int8))
+                 for c, genes in named.items()}
+    features = {c: [GenomicFeature(name, FeatureType.CDS, [LocationSegment(c, s, e, Strand.FORWARD)])
+                    for name, s, e in genes] for c, genes in named.items()}
+    no_indels = {c: [SimpleNamespace(insertions=[], deletions=[]) for _ in genes] for c, genes in named.items()}
     return _builder(lengths, edges, mode=mode, intervals=intervals, flank_budget=1, features=features,
                     genes=no_indels, **builder_args)
 
@@ -383,6 +389,59 @@ def test_variant_mode_walks_flanks_only_from_the_ends_of_the_stitched_path():
 
     assert _flank_relations(locus.downstream_flanks) == [("gene_b1", 200, 0)]
     assert _flank_relations(locus.upstream_flanks) == [("gene_a1", 200, 0)]
+
+
+def _middle_hub_locus(mode, stub_genes, stub_length=1000, stub_alignments=()):
+    """
+    IS1 runs off the end of a1, across the unaligned hub h1 -> h2 -> h3, and into the start of b1. Another copy leaves
+    the hub's middle, h2, into 'stub', sharing 100 bp with it; `stub_alignments` are (start, end) of IS1B on the stub.
+    """
+    hub = ("h1", "h2", "h3")
+    lengths = {"a1": 5000, "h1": 400, "h2": 400, "h3": 200, "b1": 1000, "stub": stub_length}
+    edges = [Edge(u, Strand.FORWARD, v, Strand.FORWARD) for u, v in zip(("a1",) + hub, hub + ("b1",))]
+    edges.append(Edge("h2", Strand.FORWARD, "stub", Strand.FORWARD, overlap=100))
+    builder = _flank_builder(lengths, edges, {"a1": (4000, 4500), "b1": (500, 800), "stub": stub_genes}, mode=mode,
+                             depths={c: 30.0 if c in hub else 10.0 for c in lengths})
+    alignments = {
+        "a1": _batch([("IS1", 1600, 0, 300, "a1", 5000, 4700, 5000, 300, 300)]),
+        "b1": _batch([("IS1", 1600, 1300, 1600, "b1", 1000, 0, 300, 300, 300)]),
+    }
+    if stub_alignments:
+        alignments["stub"] = _batch([("IS1B", 1600, 1600 - (e - s), 1600, "stub", stub_length, s, e, e - s, e - s)
+                                     for s, e in stub_alignments])
+    [locus] = builder.assemble(alignments, min_coverage=0.30, min_identity=0.0)
+    return locus
+
+
+def test_collapse_mode_walks_flanks_from_a_link_leaving_the_middle_of_a_hub():
+    # The stub's gene at 300 is 200 bp past the 100 bp it shares with h2
+    locus = _middle_hub_locus('collapse', (300, 600))
+
+    assert [s.contig for s in locus.targets[0].segments] == ["a1", "h1", "h2", "h3", "b1"]
+    assert _flank_relations(locus.downstream_flanks) == [("gene_b1", 200, 0), ("gene_stub", 200, 1)]
+    assert _flank_relations(locus.upstream_flanks) == [("gene_a1", 200, 0)]
+
+
+def test_a_middle_branch_is_measured_from_where_its_own_copys_target_ends():
+    # IS1B runs on from h2 onto the stub to 200, 100 bp past the overlap, so the gene at 300 is 100 bp away
+    locus = _middle_hub_locus('collapse', (300, 600), stub_alignments=[(0, 200)])
+
+    assert ("gene_stub", 100, 1) in _flank_relations(locus.downstream_flanks)
+
+
+def test_a_gene_inside_the_target_covering_a_middle_branchs_first_contig_is_skipped_without_using_the_budget():
+    # IS1B covers the 400 bp stub to within 100 bp of its end: the gene at 50-250 lies inside it, a piece of the IS,
+    # and the one at 290-400 sticks out of its end at 300, so it overlaps it. The budget is one gene
+    locus = _middle_hub_locus('collapse', [(50, 250), (290, 400)], stub_length=400, stub_alignments=[(0, 300)])
+
+    assert _relation_summary(locus.downstream_flanks) == [
+        ("gene_b1", "DOWNSTREAM", 200, "NONE"), ("gene_stub_2", "OVERLAPPING_END", 0, "DISRUPTED")]
+
+
+def test_variant_mode_walks_no_flanks_from_a_link_leaving_the_middle_of_a_hub():
+    locus = _middle_hub_locus('variant', (300, 600))
+
+    assert _flank_relations(locus.downstream_flanks) == [("gene_b1", 200, 0)]
 
 
 @pytest.mark.parametrize("depths, expected", [(None, 1.0), ({}, None)])

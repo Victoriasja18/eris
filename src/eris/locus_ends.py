@@ -7,7 +7,7 @@ from typing import NamedTuple, Optional
 
 from eris.alignment import AlignmentBatch, AlignmentRecord
 from eris.constants import Context, Strand
-from eris.flanks import Branch, HubBranches, TargetSpan
+from eris.flanks import Branch, HubBranches, TargetSpan, WalkSpans
 from eris.graph import OVERLAP_SLACK, STRICT_SLACK, AssemblyGraph, Edge
 from eris.hub import Hubs
 
@@ -26,6 +26,15 @@ class Ends(NamedTuple):
     upstream: TargetSpan
     downstream: TargetSpan
     branches: Optional[HubBranches] = None
+
+
+class _SideLinks(NamedTuple):
+    """The links a hub's branches leave by on one side: out of its outermost contig there, and out of its middle."""
+    outer: list[Edge]
+    middle: list[Edge]
+
+
+_NO_LINKS = (_SideLinks([], []), _SideLinks([], []))
 
 
 class LocusEnds:
@@ -76,39 +85,50 @@ class LocusEnds:
     def _branches(self, fragments: list[AlignmentRecord]) -> Optional[HubBranches]:
         """
         The branches of a stitched path's repeat hub (see `_branch_links`), each with the target its copy carries onto
-        the branch (see `_carried_past_link`); None if it has none. Once a hub's branches are walked, none may loop
-        back into the stitched path: its genes are passengers.
+        the branch (see `_carried_past_link`), and a middle branch with the targets covering its first contig (see
+        `_covering_targets`); None if it has none. Once a hub's branches are walked, none may loop back into the
+        stitched path: its genes are passengers.
         """
-        u_links, d_links = self._branch_links(fragments)
-        if not (u_links or d_links):
+        upstream, downstream = self._branch_links(fragments)
+        if not any(upstream + downstream):
             return None
         lengths = self._graph.contig_lengths
-        return HubBranches(tuple(Branch(e, _carried_past_link(e, self._alignments, lengths)) for e in u_links),
-                           tuple(Branch(e, _carried_past_link(e, self._alignments, lengths)) for e in d_links),
-                           frozenset(f.t_name for f in fragments))
 
-    def _branch_links(self, fragments: list[AlignmentRecord]) -> tuple[list[Edge], list[Edge]]:
+        def side_branches(links: _SideLinks) -> tuple[Branch, ...]:
+            outer = [Branch(e, _carried_past_link(e, self._alignments, lengths)) for e in links.outer]
+            middle = [Branch(e, _carried_past_link(e, self._alignments, lengths),
+                             _covering_targets(e, self._alignments, lengths)) for e in links.middle]
+            return tuple(outer + middle)
+
+        return HubBranches(side_branches(upstream), side_branches(downstream), frozenset(f.t_name for f in fragments))
+
+    def _branch_links(self, fragments: list[AlignmentRecord]) -> tuple[_SideLinks, _SideLinks]:
         """
         The links leaving a stitched path's repeat hub upstream and downstream, other than those the flank search from
-        the path's own end contig already follows (#56). A hub reported once stands for every copy collapsed into it,
-        so each of its links is a branch with its own flanks. Only the links leaving the hub's outermost contig on each
-        side count (see `Hubs.leaving_outermost`). None without hub branches.
+        the path's own end contig already follows (#56). A hub reported once stands
+        for every copy collapsed into it, so each of its links is a branch with its own flanks. The outer links leave
+        the hub's outermost contig on that side (see `Hubs.leaving_outermost`). The middle links leave any contig
+        between its first and last (#62), except those entering the stitched path. Links out of the hub's other
+        outermost contig on this side are neither: on the real-read benchmark they added one false flank and no true
+        one. Empty without hub branches.
         """
         if not self._hub_branches:
-            return [], []
+            return _NO_LINKS
         hub = self._hubs.of_path(fragments)
         if not hub:
-            return [], []
+            return _NO_LINKS
+        path = {f.t_name for f in fragments}
         # fragments are in the target's direction, so the hub's first contig is upstream
         (first, _), (last, _) = hub.contigs[0], hub.contigs[-1]
-        links_by_side: list[list[Edge]] = []
+        links_by_side: list[_SideLinks] = []
         for side, end, outer in ((-1, fragments[0], first), (1, fragments[-1], last)):
-            if end.t_name == outer:  # the walk starts on the hub's edge, so it already leaves by every link
-                links_by_side.append([])
+            middle = [e for e in self._hubs.leaving(hub, side) if e.u not in (first, last) and e.v not in path]
+            if end.t_name == outer:  # the walk starts on the hub's edge, so it already leaves by every outer link
+                links_by_side.append(_SideLinks([], middle))
                 continue
             # The search from the end contig follows the branch along the link into it
-            links_by_side.append([e for e in self._hubs.leaving_outermost(hub, side)
-                                  if (e.v, e.v_strand) != (end.t_name, end.strand * side)])
+            links_by_side.append(_SideLinks([e for e in self._hubs.leaving_outermost(hub, side)
+                                             if (e.v, e.v_strand) != (end.t_name, end.strand * side)], middle))
         return links_by_side[0], links_by_side[1]
 
 
@@ -174,3 +194,34 @@ def _carried_past_link(link: Edge, alignments: Mapping[str, AlignmentBatch],
     if not entering.any():
         return 0
     return max(0, int(ends[entering].max()) - link.overlap)
+
+
+def _covering_targets(link: Edge, alignments: Mapping[str, AlignmentBatch],
+                      contig_lengths: Mapping[str, int]) -> WalkSpans:
+    """
+    The target alignments on a hub branch's first contig `link.v`, read along the walk and in the order they start,
+    when between them they cover it end to end (#62): no stretch of it, at either end or between two of them, longer
+    than the link's overlap plus STRICT_SLACK. Any target counts, not only the copy's own, as a loop of one copy can
+    carry another IS inside it. Empty if they do not cover it.
+
+    Args:
+        link: The link from the hub into the branch.
+        alignments: Each contig's real alignments, before stitching.
+        contig_lengths: Each contig's length.
+    """
+    batch = alignments.get(link.v)
+    if batch is None or not len(batch):
+        return ()
+    length = contig_lengths[link.v]
+    if link.v_strand == Strand.FORWARD:
+        spans = zip(batch.t_starts.tolist(), batch.t_ends.tolist())
+    else:
+        spans = zip((length - batch.t_ends).tolist(), (length - batch.t_starts).tolist())
+    targets = tuple(sorted(spans))
+    slack = link.overlap + STRICT_SLACK
+    reached = 0
+    for start, end in targets:
+        if start > reached + slack:
+            return ()
+        reached = max(reached, end)
+    return targets if length - reached <= slack else ()
