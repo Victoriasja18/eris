@@ -166,18 +166,79 @@ def test_a_link_leading_back_into_the_hub_is_not_a_branch():
     assert [b.link.v for b in branches.downstream] == ["b2", "b3"]
 
 
-def test_a_link_out_of_the_middle_of_a_hub_is_not_a_branch():
-    # IS1 runs off a1, across the two-contig hub h1 -> h2, and into b1. 'h2+ -> b2+' leaves the hub's edge, but
-    # 'h1+ -> stub+' leaves its middle, into a stub of one copy's variant of the IS
-    lengths = {"a1": 5000, "h1": 500, "h2": 500, "b1": 1000, "b2": 1000, "stub": 1000}
-    edges = [Edge("a1", F, "h1", F), Edge("h1", F, "h2", F), Edge("h2", F, "b1", F), Edge("h2", F, "b2", F),
-             Edge("h1", F, "stub", F)]
+# IS1 runs off a1, across the three-contig hub h1 -> h2 -> h3, and into b1. 'h3+ -> b2+' leaves the hub's edge, and
+# 'h2+ -> stub+' its middle (#62)
+MIDDLE_LENGTHS = {"a1": 5000, "h1": 400, "h2": 400, "h3": 200, "b1": 1000, "b2": 1000, "stub": 300, "x": 1000,
+                  "y": 1000}
+MIDDLE_EDGES = [Edge("a1", F, "h1", F), Edge("h1", F, "h2", F), Edge("h2", F, "h3", F), Edge("h3", F, "b1", F),
+                Edge("h3", F, "b2", F), Edge("h2", F, "stub", F, overlap=50)]
+
+
+def _middle_path():
     first, _, last = _hub_path()
-    h1, h2 = (dataclasses.replace(first, idx=-1, t_name=c, t_length=500, t_start=0, t_end=500) for c in ("h1", "h2"))
+    hub = [dataclasses.replace(first, idx=-1, t_name=c, t_length=n, t_start=0, t_end=n)
+           for c, n in (("h1", 400), ("h2", 400), ("h3", 200))]
+    return [first, *hub, last]
 
-    branches = _locus_ends(lengths, edges).stitched([first, h1, h2, last]).branches
 
-    assert branches.upstream == () and [b.link.v for b in branches.downstream] == ["b2"]
+def _middle_branches(alignments=None, edges=MIDDLE_EDGES):
+    return _locus_ends(MIDDLE_LENGTHS, edges, alignments).stitched(_middle_path()).branches
+
+
+def test_a_link_out_of_the_middle_of_a_hub_is_a_branch():
+    branches = _middle_branches()
+
+    assert branches.upstream == ()
+    assert [b.link for b in branches.downstream] == [Edge("h3", F, "b2", F), Edge("h2", F, "stub", F, overlap=50)]
+
+
+def test_a_link_out_of_the_middle_of_a_hub_into_the_stitched_path_is_not_a_branch():
+    branches = _middle_branches(edges=MIDDLE_EDGES + [Edge("h2", F, "b1", F)])
+
+    assert [b.link.v for b in branches.downstream] == ["b2", "stub"]
+
+
+def test_a_link_out_of_the_hubs_other_outermost_contig_is_not_a_branch():
+    # 'h1+ -> x+' leaves the hub downstream out of its first contig, and 'y+ -> h3+' upstream into its last
+    branches = _middle_branches(edges=MIDDLE_EDGES + [Edge("h1", F, "x", F), Edge("y", F, "h3", F)])
+
+    assert branches.upstream == () and [b.link.v for b in branches.downstream] == ["b2", "stub"]
+
+
+def test_a_middle_branch_carries_its_copys_target_onto_its_first_contig():
+    # One copy's IS runs on from h2 onto the stub to 200, 150 bp past the 50 bp they share
+    alignments = {"stub": _batch([(1600, 1400, 1600, "stub", 300, 0, 200)])}
+
+    assert _middle_branches(alignments).downstream[1].carried == 150
+
+
+@pytest.mark.parametrize("strand", [F, R])
+def test_a_middle_branch_gets_the_targets_on_a_first_contig_they_cover_end_to_end(strand):
+    # Two different targets cover the stub between them, to within the link's 50 bp overlap plus 10 bp at each end:
+    # the loop of one copy carrying another IS inside it. Entered backwards, they are read from the stub's end
+    alignments = {"stub": _batch([(1600, 1400, 1600, "stub", 300, 55, 160), (800, 0, 140, "stub", 300, 150, 245)])}
+    alignments["stub"].q_names[1] = "IS5"
+
+    branches = _middle_branches(alignments, MIDDLE_EDGES[:-1] + [Edge("h2", F, "stub", strand, overlap=50)])
+
+    expected = ((55, 160), (150, 245)) if strand == F else ((55, 150), (140, 245))
+    assert branches.downstream[1].targets == expected
+
+
+@pytest.mark.parametrize("stub_alignment", [
+    (1600, 1400, 1600, "stub", 300, 0, 200),  # stops 100 bp short of the stub's end
+    (1600, 1400, 1600, "stub", 300, 70, 300),  # starts 70 bp in, past the overlap and slack
+])
+def test_a_middle_branch_gets_no_targets_on_a_first_contig_they_do_not_cover(stub_alignment):
+    alignments = {"stub": _batch([stub_alignment])}
+
+    assert _middle_branches(alignments).downstream[1].targets == ()
+
+
+def test_an_outer_branch_gets_no_targets_even_on_a_first_contig_they_cover():
+    alignments = {"b2": _batch([(1600, 0, 1000, "b2", 1000, 0, 1000)])}
+
+    assert _hub_branches(alignments).downstream[0].targets == ()
 
 
 def test_a_path_ending_on_the_hubs_edge_has_no_branch_on_that_side():

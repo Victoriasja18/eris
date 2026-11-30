@@ -436,3 +436,50 @@ def test_without_a_hub_a_stitched_locus_is_searched_only_from_its_ends():
 
     assert _found(flanks.downstream) == [("b1", 0, 200, 0)]
     assert _found(flanks.upstream) == [("a1", 0, 200, 0)]
+
+
+# A middle branch's target-covered first contig (#62) -----------------------------------------------------------------
+def _middle_branch_search(stub_genes, targets, stub_strand=F, budget=1):
+    """The hub's middle contig 'mid' leaves by a 100 bp overlap into the 1 kb 'stub', which leads on into 'next'."""
+    lengths = _HUB_LENGTHS | {"mid": 500, "stub": 1000, "next": 1000}
+    edges = _HUB_EDGES + [Edge("mid", F, "stub", stub_strand, overlap=100), Edge("stub", stub_strand, "next", F)]
+    search = _search(lengths, edges, {"stub": stub_genes, "next": [(0, 100)]}, budget=budget, rule=PER_BRANCH)
+    branch = Branch(Edge("mid", F, "stub", stub_strand, overlap=100), targets=targets)
+    return search.search(_FIRST, _LAST, branches=HubBranches(downstream=(branch,))).downstream
+
+
+def _stub_found(candidates):
+    return [(c.contig, c.gene_index, c.gap) for c in candidates if c.contig != "b1"]
+
+
+def test_a_gene_inside_a_target_on_a_middle_branchs_first_contig_is_skipped_without_using_the_budget():
+    # The gene at 100-300 lies inside the target at 0-500; the one at 450-700 sticks out of it, 50 of 250 bp inside
+    flanks = _middle_branch_search([(100, 300), (450, 700)], targets=((0, 500),))
+
+    assert _stub_found(flanks) == [("stub", 1, 350)]
+
+
+def test_a_gene_half_inside_a_target_on_a_middle_branchs_first_contig_is_skipped():
+    flanks = _middle_branch_search([(400, 600), (700, 800)], targets=((0, 500),))
+
+    assert _stub_found(flanks) == [("stub", 1, 600)]
+
+
+def test_without_targets_a_middle_branchs_first_contig_reports_its_nearest_gene():
+    flanks = _middle_branch_search([(100, 300), (450, 700)], targets=())
+
+    assert _stub_found(flanks) == [("stub", 0, 0)]
+
+
+def test_a_middle_branch_entered_backwards_reads_its_targets_along_the_walk():
+    # Read from the stub's end, the gene at 700-900 starts 100 bp in, inside the target's first 500 bp
+    flanks = _middle_branch_search([(100, 300), (700, 900)], targets=((0, 500),), stub_strand=R)
+
+    assert _stub_found(flanks) == [("stub", 0, 600)]
+
+
+def test_a_target_is_skipped_only_on_a_middle_branchs_first_contig():
+    # 'next' starts 1 kb along the walk: its gene at 0-100 lies within 0-500 only in its own coordinates
+    flanks = _middle_branch_search([(450, 700)], targets=((0, 500),), budget=2)
+
+    assert _stub_found(flanks) == [("stub", 0, 350), ("next", 0, 900)]

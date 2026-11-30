@@ -113,9 +113,9 @@ class Hubs:
     def leaving_outermost(self, hub: RepeatHub, side: int) -> list[Edge]:
         """
         The links that leave a repeat hub on one side (see `leaving`), out of its outermost contig on that side only:
-        the first for `side` -1, the last for 1. Flank branches leave by these, where copy number uses the links out of
-        every contig in the hub: a link out of the middle of the hub enters one copy's stub of a target variant, so
-        its genes would be false flanks (#56).
+        the first for `side` -1, the last for 1. Flank branches leave by these and by the links out of the hub's middle
+        contigs (#62), whose first contig is searched more carefully: one copy's variant of the target can rejoin the
+        hub from there, so the genes on it may be pieces of the target, not flanks (#56).
         """
         if not hub:
             return []

@@ -39,11 +39,15 @@ class Branch(NamedTuple):
     One link leaving a repeat hub, walked with the full flank budget (#56).
 
     Attributes:
-        link: The link, from the hub's outermost contig on that side.
+        link: The link, from one of the hub's contigs on that side (#62).
         carried: Target bases the copy along this branch carries onto `link.v` past the link's overlap (#65).
+        targets: The target alignments on `link.v`, read along the walk, when they cover it end to end and the link
+            leaves the middle of the hub (#62). A gene lying at least half inside one of them is a piece of an IS, not a
+            flank, and is skipped there without using up the budget. Empty otherwise.
     """
     link: Edge
     carried: int = 0
+    targets: tuple[tuple[int, int], ...] = ()
 
 
 class HubBranches(NamedTuple):
@@ -118,6 +122,7 @@ class _Step(NamedTuple):
     hops: int  # links crossed on reaching its next contig
     start: int  # where it starts along the walk, relative to where the target ends
     links: Optional[tuple[Edge, ...]] = None  # the links to follow, or None for every link leaving it
+    targets: tuple[tuple[int, int], ...] = ()  # a branch's targets on the contig its link enters (see Branch)
 
 
 class FlankSearch:
@@ -189,7 +194,7 @@ class FlankSearch:
         exit_strand = Strand.FORWARD if side.direction == 1 else Strand.REVERSE
         queue = [_Step(side.contig, exit_strand, left, 1, -(walk_boundary + side.beyond))]
         queue += [_Step(b.link.u, b.link.u_strand, self.budget, 1, -self.graph.contig_lengths[b.link.u] - b.carried,
-                        (b.link,)) for b in branches]
+                        (b.link,), b.targets) for b in branches]
         visited = {(step.contig, step.exit_strand) for step in queue}
         wrapped = False  # whether this side's walk has gone round a circular contig's origin, from any start
 
@@ -216,7 +221,7 @@ class FlankSearch:
                 visited.add((entered, link.v_strand))
 
                 reported, charged = self._across_link(side, entered, link.v_strand, entered_start, step.hops, left,
-                                                      claimed)
+                                                      claimed, step.targets)
                 found += reported
                 left -= charged
                 if left > 0:
@@ -249,20 +254,28 @@ class FlankSearch:
         return found
 
     def _across_link(self, side: _Side, contig: str, strand: Strand, start: int, hops: int, budget: int,
-                     claimed: set[tuple[str, int]]) -> tuple[list[FlankCandidate], int]:
+                     claimed: set[tuple[str, int]], targets: tuple[tuple[int, int], ...] = ()
+                     ) -> tuple[list[FlankCandidate], int]:
         """
         The flanks on a contig the graph walk enters on `strand`, starting at `start` relative to the target's end:
         up to `budget` genes from the end it is entered by, within the max flank distance, that no walk of this locus
-        has reported. Returns them and the budget they use up, which counts genes reached back across a circular
-        origin that are then dropped.
+        has reported. A gene lying at least half inside one of `targets`, read along the walk, is skipped without
+        using up the budget (#62). Returns them and the budget they use up, which counts genes reached back across a
+        circular origin that are then dropped.
         """
         genes = self.genes.get(contig)
         if genes is None:
             return [], 0
         n = len(genes)
         forward = strand == Strand.FORWARD
-        first_n = np.arange(0, min(n, budget)) if forward else np.arange(max(0, n - budget), n)[::-1]
         length = self.graph.contig_lengths[contig]
+        if targets:
+            in_walk_order = np.arange(n) if forward else np.arange(n)[::-1]
+            walk_starts = genes.starts[in_walk_order] if forward else length - genes.ends[in_walk_order]
+            walk_ends = genes.ends[in_walk_order] if forward else length - genes.starts[in_walk_order]
+            first_n = in_walk_order[~_inside_targets(walk_starts, walk_ends, targets)][:budget]
+        else:
+            first_n = np.arange(0, min(n, budget)) if forward else np.arange(max(0, n - budget), n)[::-1]
         # Where each gene starts once the contig is read along the walk, relative to the target's end
         starts = (genes.starts[first_n] if forward else length - genes.ends[first_n]) + start
         if self.max_distance is not None:
@@ -307,3 +320,12 @@ def _before_target(genes: IntervalBatch, i: int, side: _Side) -> bool:
     if side.direction == 1:
         return bool(genes.ends[i] <= side.target.start)
     return bool(genes.starts[i] >= side.target.end)
+
+
+def _inside_targets(starts: np.ndarray, ends: np.ndarray, targets: tuple[tuple[int, int], ...]) -> np.ndarray:
+    """Whether each gene from `starts` to `ends` lies at least half inside one of `targets`."""
+    lengths = np.maximum(1, ends - starts)
+    inside = np.zeros(len(starts), dtype=bool)
+    for t_start, t_end in targets:
+        inside |= np.minimum(ends, t_end) - np.maximum(starts, t_start) >= 0.5 * lengths
+    return inside
