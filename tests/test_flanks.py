@@ -460,6 +460,7 @@ def test_a_gene_inside_a_target_on_a_middle_branchs_first_contig_is_skipped_with
 
 
 def test_a_gene_half_inside_a_target_on_a_middle_branchs_first_contig_is_skipped():
+    # The gene at 400-600 has 100 of its 200 bp inside the target at 0-500
     flanks = _middle_branch_search([(400, 600), (700, 800)], targets=((0, 500),))
 
     assert _stub_found(flanks) == [("stub", 1, 600)]

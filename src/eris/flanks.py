@@ -13,6 +13,10 @@ from eris.graph import AssemblyGraph, Edge, is_self_link
 from eris.interval import Interval, IntervalBatch
 
 
+# The (start, end) of target alignments on one contig, read along the walk that enters it
+WalkSpans = tuple[tuple[int, int], ...]
+
+
 # Classes --------------------------------------------------------------------------------------------------------------
 class TargetSpan(NamedTuple):
     """
@@ -47,7 +51,7 @@ class Branch(NamedTuple):
     """
     link: Edge
     carried: int = 0
-    targets: tuple[tuple[int, int], ...] = ()
+    targets: WalkSpans = ()
 
 
 class HubBranches(NamedTuple):
@@ -122,7 +126,7 @@ class _Step(NamedTuple):
     hops: int  # links crossed on reaching its next contig
     start: int  # where it starts along the walk, relative to where the target ends
     links: Optional[tuple[Edge, ...]] = None  # the links to follow, or None for every link leaving it
-    targets: tuple[tuple[int, int], ...] = ()  # a branch's targets on the contig its link enters (see Branch)
+    targets: WalkSpans = ()  # a branch's targets on the contig its link enters (see Branch)
 
 
 class FlankSearch:
@@ -254,7 +258,7 @@ class FlankSearch:
         return found
 
     def _across_link(self, side: _Side, contig: str, strand: Strand, start: int, hops: int, budget: int,
-                     claimed: set[tuple[str, int]], targets: tuple[tuple[int, int], ...] = ()
+                     claimed: set[tuple[str, int]], targets: WalkSpans = ()
                      ) -> tuple[list[FlankCandidate], int]:
         """
         The flanks on a contig the graph walk enters on `strand`, starting at `start` relative to the target's end:
@@ -322,7 +326,7 @@ def _before_target(genes: IntervalBatch, i: int, side: _Side) -> bool:
     return bool(genes.starts[i] >= side.target.end)
 
 
-def _inside_targets(starts: np.ndarray, ends: np.ndarray, targets: tuple[tuple[int, int], ...]) -> np.ndarray:
+def _inside_targets(starts: np.ndarray, ends: np.ndarray, targets: WalkSpans) -> np.ndarray:
     """Whether each gene from `starts` to `ends` lies at least half inside one of `targets`."""
     lengths = np.maximum(1, ends - starts)
     inside = np.zeros(len(starts), dtype=bool)
