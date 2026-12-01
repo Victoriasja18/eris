@@ -2,7 +2,7 @@ import argparse
 
 import pytest
 
-from eris.cli import fraction, non_negative_int
+from eris.cli import fraction, main, non_negative_int, output_prefix
 
 
 @pytest.mark.parametrize("value, expected", [("0", 0.0), ("0.9", 0.9), ("1", 1.0)])
@@ -118,7 +118,7 @@ def test_depth_tags_on_only_some_gfa_contigs_give_na_depth_and_a_warning(tmp_pat
 
     err = capsys.readouterr().err
     assert "reported as NA" in err and "stitching" not in err
-    header, *rows = (tmp_path / "out_report.tsv").read_text().splitlines()
+    header, *rows = (tmp_path / "out" / "out_report.tsv").read_text().splitlines()
     assert rows and {dict(zip(header.split("\t"), row.split("\t")))["fractional_depth"] for row in rows} == {"NA"}
 
 
@@ -129,7 +129,7 @@ def test_eris_warns_about_fasta_input_even_with_quiet(tmp_path, monkeypatch, cap
     err = capsys.readouterr().err
     assert "stitching and cross-contig flank search are off" in err and "reported as NA" in err
     assert "Loading" not in err and "Input:" not in err
-    header, *rows = (tmp_path / "out_report.tsv").read_text().splitlines()
+    header, *rows = (tmp_path / "out" / "out_report.tsv").read_text().splitlines()
     assert rows and {dict(zip(header.split("\t"), row.split("\t")))["fractional_depth"] for row in rows} == {"NA"}
 
 
@@ -165,3 +165,25 @@ def test_help_names_flank_genes_and_not_hops():
     help_text = build_parser().format_help()
 
     assert "--flank-genes" in help_text and "--hops" not in help_text
+
+
+def test_eris_writes_every_output_into_one_new_folder_named_by_o(tmp_path, monkeypatch):
+    contig = _contig_with_target(tmp_path)
+    (tmp_path / "genome.fasta").write_text(f">ctgA\n{contig}\n")
+    monkeypatch.setattr("sys.argv", ["eris", "-i", str(tmp_path / "genome.fasta"), "-d", str(tmp_path / "targets.fasta"),
+                                     "-o", str(tmp_path / "results" / "sample_A"), "-q"])
+    main()
+
+    folder = tmp_path / "results" / "sample_A"
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "sample_A_assembly.gff", "sample_A_cds.fna", "sample_A_loci.fasta", "sample_A_proteins.faa",
+        "sample_A_report.gff", "sample_A_report.tsv"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["genome.fasta", "results", "targets.fasta"]
+
+
+def test_a_run_never_reuses_an_existing_folder_but_numbers_a_new_one(tmp_path):
+    first = output_prefix(str(tmp_path / "run"))
+    second = output_prefix(str(tmp_path / "run") + "/")
+    third = output_prefix(str(tmp_path / "run"))
+    assert [first, second, third] == [str(tmp_path / "run" / "run"), str(tmp_path / "run_2" / "run_2"),
+                                      str(tmp_path / "run_3" / "run_3")]

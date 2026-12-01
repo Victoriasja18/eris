@@ -112,8 +112,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help='Path to target nucleotide features in fasta or mmi format')
 
     outs = parser.add_argument_group('💾', 'Output arguments')
-    outs.add_argument('-o', '--outprefix', type=str, default=None, metavar='',
-                      help='Prefix for output files (if absent, prints TSV to stdout)')
+    outs.add_argument('-o', '--outdir', '--outprefix', dest='outdir', type=str, default=None, metavar='',
+                      help='New folder for this run\'s output files, each named after it, e.g. -o results/sample_A writes '
+                           'results/sample_A/sample_A_report.tsv; if the folder exists, results/sample_A_2 and so on '
+                           'is made instead (if absent, prints TSV to stdout)')
     outs.add_argument('--no-gff', action='store_true',
                       help='Do not write GFF3 output (global genes and reported genes)')
     outs.add_argument('--no-faa', action='store_true',
@@ -165,12 +167,37 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def output_prefix(outdir: str) -> str:
+    """
+    Creates a new folder for a run's output files and returns the prefix of its files inside it.
+
+    Every output file of the run goes in one folder and is named after it, so `results/sample_A` gives
+    `results/sample_A/sample_A_report.tsv` and so on. Earlier results are never overwritten: if the folder already
+    exists, the run gets the first free `results/sample_A_2`, `results/sample_A_3`, ... instead.
+    """
+    base = Path(outdir)
+    name = base.resolve().name
+    folder, n = base, 1
+    while True:
+        try:
+            folder.mkdir(parents=True)
+            break
+        except FileExistsError:
+            n += 1
+            folder = base.with_name(f"{name}_{n}")
+    return str(folder / folder.name)
+
+
 # Main CLI entry-point -------------------------------------------------------------------------------------------------
 def main():
 
     # Parse args -------------------------------------------------------------------------------------------------------
     args = build_parser().parse_args()
     log = Log(quiet=args.quiet)
+    # Made before the long work starts, so a folder that can't be made fails at once
+    prefix = output_prefix(args.outdir) if args.outdir else None
+    if prefix:
+        log.msg(f"📁 Writing outputs to {Path(prefix).parent}/\n")
 
     # Load inputs ------------------------------------------------------------------------------------------------------
     from eris.io import GenomeAssembly, TargetDatabase, OutputManager
@@ -206,7 +233,7 @@ def main():
                    max_workers=args.max_workers, mode=args.mode,
                    min_coverage=args.min_coverage, min_identity=args.min_identity,
                    max_flank_distance=args.max_flank_distance, synonyms=synonyms) as pipeline,
-          OutputManager(args.outprefix, write_gff=not args.no_gff, write_faa=not args.no_faa, write_fna=not args.no_fna, mode=args.mode) as out):
+          OutputManager(prefix, write_gff=not args.no_gff, write_faa=not args.no_faa, write_fna=not args.no_fna, mode=args.mode) as out):
 
         log.msg("⌛️ Running topological traversal...\n", flush=True)
 

@@ -57,7 +57,7 @@ eris -i assembly.gfa -d targets.fasta -o results/sample_A
 ### Basic Arguments
 * `-i`, `--genome`: Path to a genome in fasta or GFA format (can be compressed). GFA is heavily recommended to utilize topological stitching.
 * `-d`, `--targets`: Path to target nucleotide features (fasta or pre-indexed `.mmi`).
-* `-o`, `--outprefix`: Prefix for all generated output files.
+* `-o`, `--outdir`: New folder for the run's output files. Every file goes inside it, named after the folder: `-o results/sample_A` writes `results/sample_A/sample_A_report.tsv` and so on. Earlier results are never overwritten: if `results/sample_A` already exists, the run goes to `results/sample_A_2` (then `_3`, ...), and eris prints the folder it used. Without `-o`, the report is printed to stdout. `--outprefix` is an older name for the same option.
 * `-f`, `--feature-type`: The type of feature to annotate (default: `CDS`).
 * `--flank-genes`: Maximum number of flanking genes to report on each side of a target (default: `3`). It counts genes, not graph steps: genes on the target's own contig are counted first, and the rest of the budget goes to the assembly graph, where contigs that carry no gene do not use it up (so the `topo_hops` column can exceed it). In collapse mode the budget applies along each branch of the assembly graph, so every copy of a collapsed repeat gets its own flanks; in variant mode each copy is already its own locus, and the budget is shared across branches. `--hops` is a deprecated alias that still works but prints a warning.
 * `--max-flank-distance`: Maximum distance in base pairs from a target to a contextual gene (default: `5000`). It applies on the target's own contig and across the assembly graph alike, so a complete genome and a fragmented assembly follow the same rule: `--flank-genes` caps how many flanks are reported, this caps how far away they can be.
@@ -67,7 +67,7 @@ eris -i assembly.gfa -d targets.fasta -o results/sample_A
 * `--merge-synonyms [IS.csv]`: Rename IS targets that ISfinder lists as synonyms or isoforms (e.g. `IS1A`/`IS1B`, `IS30`/`IS30D`) to the first name found in the genome, so hits of one element can be stitched and counted together. Names are linked only through ISfinder's table, never because they look alike (`IS1A` and `IS1F` stay separate). With no path, [ISfinder's IS.csv](https://raw.githubusercontent.com/thanhleviet/ISfinder-sequences/master/IS.csv) is downloaded once and cached in `~/.cache/eris`.
 
 ### Outputs
-Depending on the arguments provided, eris will output:
+Depending on the arguments provided, eris will output, in the `-o` folder (`{prefix}` is the folder's name):
 
 1. **`{prefix}_report.tsv`**: A detailed report of every resolved locus, including targets and their target identity, context (INSIDE, UPSTREAM, DOWNSTREAM), biological effects, topological hops, and fractional depths.
 2. **`{prefix}_loci.fasta`**: The nucleotide sequence of each locus, with its contig path in the header. A local locus is its slice of the contig, on the contig's forward strand; a stitched locus is its target's extent read along the contig path, each contig on the strand it is read on and each edge overlap counted once.
