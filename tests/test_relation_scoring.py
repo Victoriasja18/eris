@@ -5,8 +5,9 @@ from Bio.Seq import reverse_complement
 
 from eris.constants import Context, Effect
 from isoforms import read_isoform_groups
-from relation_scoring import (EFFECT_CAUSES, GenePlacer, ISCopy, Placement, TruthRelation, expected_relations,
-                              read_is_copies, read_truth, score_assignment, score_relations)
+from relation_scoring import (EFFECT_CAUSES, EffectScore, GenePlacer, ISCopy, Placement, TruthRelation,
+                              effect_report, expected_relations, read_is_copies, read_truth, score_assignment,
+                              score_relations)
 
 GROUPS = {"ISA": "grpA", "ISB": "grpB"}
 
@@ -22,12 +23,12 @@ def locus(name, passengers=(), up=(), down=(), id_=None):
 
 
 def truth(side, tag, start, end, group="grpA", strand="+", distance=10, effect="none", partial=False,
-          scored=True, is_copy=None):
+          scored=True, is_copy=None, piece=""):
     """A truth relation of an IS copy, by default the one at 2000-5000 on +."""
     return TruthRelation(group=group, side=side, locus_tag=tag, replicon="chr", start=start, end=end,
                          strand=strand, partial=partial, pseudo=False, distance_bp=distance,
                          effect=effect if scored else None,
-                         is_copy=is_copy or ISCopy(f"IS_{group}", group, "chr", 2000, 5000, "+"))
+                         is_copy=is_copy or ISCopy(f"IS_{group}", group, "chr", 2000, 5000, "+"), piece=piece)
 
 
 def placed(**genes):
@@ -228,6 +229,55 @@ def test_an_error_with_matching_ends_and_genes_is_the_rule():
     assert score.effect.errors == [("FN", ("grpA", "downstream", "T1"), "rule")]
     assert score.effect.causes() == {"FP": dict.fromkeys(EFFECT_CAUSES, 0),
                                      "FN": {"no-gene": 0, "is-end": 0, "gene-model": 0, "rule": 1}}
+
+
+def test_a_split_gene_is_found_when_eris_disrupts_either_piece():
+    # The synthetic truth writes a disrupted gene as its two pieces; the 10 bp 5' piece is too short for a gene call
+    truths = [truth("upstream", "T1", 1990, 2000, distance=0, effect="disrupted", partial=True, piece="5prime"),
+              truth("downstream", "T1", 5000, 6000, distance=0, effect="disrupted", partial=True, piece="3prime")]
+    loci = [locus("ISA", down=[relation("g1", Context.DOWNSTREAM, 0, effect=Effect.DISRUPTED)])]
+    effect = score_relations(truths, loci, GROUPS, placed(g1=(5000, 6000))).effect
+
+    assert (effect.truth_found, effect.truth_disrupted, effect.false_negatives) == (1, 1, 0)
+    assert effect.errors == []
+    # Per piece, each counted on its own
+    assert (effect.pieces_found, effect.pieces_disrupted) == (1, 2)
+
+
+def test_a_split_gene_with_neither_piece_called_is_one_miss_tagged_from_its_longer_piece():
+    truths = [truth("upstream", "T1", 1000, 2000, distance=0, effect="disrupted", partial=True, piece="5prime"),
+              truth("downstream", "T1", 5000, 5010, distance=0, effect="disrupted", partial=True, piece="3prime")]
+    # eris reports the long piece but does not call it; no gene covers the short one, which alone would be no-gene
+    loci = [locus("ISA", up=[relation("g1", Context.UPSTREAM, 0)])]
+    effect = score_relations(truths, loci, GROUPS, placed(g1=(1000, 2000)),
+                             cover=lambda lc: [Placement("chr", 2000, 5000, "+", 1.0)]).effect
+
+    assert (effect.truth_found, effect.truth_disrupted, effect.false_negatives) == (0, 1, 1)
+    assert effect.errors == [("FN", ("grpA", "upstream", "T1"), "rule")]
+    assert (effect.pieces_found, effect.pieces_disrupted) == (0, 2)
+
+
+def test_a_split_gene_is_found_through_a_piece_whose_own_effect_is_not_scored():
+    # The 5' piece overlaps another target, so its own effect is unknown; it is still a piece of the disrupted gene
+    truths = [truth("upstream", "T1", 1000, 2000, distance=0, effect="disrupted", partial=True, piece="5prime",
+                    scored=False),
+              truth("downstream", "T1", 5000, 5010, distance=0, effect="disrupted", partial=True, piece="3prime")]
+    loci = [locus("ISA", up=[relation("g1", Context.UPSTREAM, 0, effect=Effect.DISRUPTED)])]
+    effect = score_relations(truths, loci, GROUPS, placed(g1=(1000, 2000))).effect
+
+    assert (effect.truth_found, effect.truth_disrupted, effect.errors) == (1, 1, [])
+    # Per piece, only the scored one counts
+    assert (effect.pieces_found, effect.pieces_disrupted) == (0, 1)
+
+
+def test_the_effect_report_gives_per_gene_and_per_piece_recall_only_for_split_genes():
+    split = "\n".join(effect_report(EffectScore(truth_disrupted=78, truth_found=60, pieces_disrupted=156,
+                                                 pieces_found=80)))
+    assert "recall 60/78 = 0.769 per disrupted gene" in split
+    assert "recall per piece: 80/156 = 0.513" in split
+
+    whole = "\n".join(effect_report(EffectScore(truth_disrupted=45, truth_found=22)))
+    assert "per disrupted gene" not in whole and "per piece" not in whole
 
 
 def test_misses_found_with_a_larger_hops_budget_are_told_apart():

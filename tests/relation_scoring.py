@@ -60,6 +60,7 @@ class TruthRelation:
     distance_bp: int  # negative when the CDS overlaps the IS
     effect: str | None  # 'disrupted' or 'none'; None when the effect is not scored
     is_copy: ISCopy  # the IS copy it flanks, with the BED's ends
+    piece: str = ''  # '5prime' or '3prime' for one of the two pieces of a gene the synthetic truth splits; else ''
 
     @property
     def key(self) -> RelationKey:
@@ -79,7 +80,8 @@ class Placement:
 def read_truth(path: Path, groups: dict[str, str], replicons: set[str] | None = None) -> list[TruthRelation]:
     """
     Reads the flank relations of the truth TSV, optionally only those on the given replicons. The effect of a flank
-    that overlaps another truth target is not scored.
+    that overlaps another truth target is not scored. A `piece` column, in the synthetic truth, names which piece of a
+    split gene a row is.
     """
     with open(path) as handle:
         rows = [r for r in csv.DictReader(handle, delimiter='\t') if r['side'] in SIDES]
@@ -93,7 +95,7 @@ def read_truth(path: Path, groups: dict[str, str], replicons: set[str] | None = 
             start=int(r['cds_start']), end=int(r['cds_end']), strand=r['cds_strand'], partial=r['partial'] == 'True',
             pseudo=r['pseudo'] == 'True', distance_bp=int(r['distance_bp']), effect=r['effect'] if scored else None,
             is_copy=ISCopy(r['is_id'], group_of(r['is_id'], groups), r['replicon'], int(r['is_start']),
-                           int(r['is_end']), r['is_strand'])))
+                           int(r['is_end']), r['is_strand']), piece=r.get('piece') or ''))
     return truths
 
 
@@ -171,14 +173,19 @@ class EffectScore:
     """
     eris's DISRUPTED or TRUNCATED calls against the truth's `disrupted`, a truncation counting as a disruption.
     Precision is over every reported flank whose truth effect is scored; recall is over the truth's disrupted
-    relations, so the false negatives count truth relations and the other cells count reported flanks.
+    relations, so the false negatives count truth relations and the other cells count reported flanks. Where the
+    truth writes a disrupted gene as its two pieces (the synthetic set, #122), recall is per gene instead, since a
+    piece a few bp long is too short for any gene caller: the gene is found when eris disrupts the nearest matching
+    flank of either piece, and a miss counts once, keyed and tagged by its longer piece.
     """
     true_positives: int = 0
     false_positives: int = 0
     false_negatives: int = 0
     true_negatives: int = 0
-    truth_disrupted: int = 0
-    truth_found: int = 0  # truth disrupted relations whose nearest matching flank eris calls disrupted
+    truth_disrupted: int = 0  # truth disrupted relations, or disrupted genes where the truth splits them
+    truth_found: int = 0  # ... whose nearest matching flank (of either piece) eris calls disrupted
+    pieces_disrupted: int = 0  # disrupted pieces of split genes, each counted on its own
+    pieces_found: int = 0
     truncated: int = 0  # reported flanks called TRUNCATED
     unscored: int = 0  # reported flanks whose truth effect is unknown
     # Each false call or miss with its cause, one of EFFECT_CAUSES, as ('FP' or 'FN', key, cause)
@@ -192,6 +199,11 @@ class EffectScore:
     @property
     def recall(self) -> float:
         return self.truth_found / self.truth_disrupted if self.truth_disrupted else 0.0
+
+    @property
+    def piece_recall(self) -> float:
+        """Recall over the pieces of split genes, each on its own."""
+        return self.pieces_found / self.pieces_disrupted if self.pieces_disrupted else 0.0
 
     @property
     def f1(self) -> float:
@@ -416,6 +428,34 @@ def _ends(c: ISCopy, side: str, covers: Iterable[list[Placement]]) -> list[int]:
     return [e for is_placements in covers if (e := _eris_end(c, side, is_placements)) is not None]
 
 
+def _disrupts(nearest: FeatureRelation | None) -> bool:
+    return bool(nearest and nearest.effect & DISRUPTING)
+
+
+def _score_genes(effect: EffectScore, genes: list[list[tuple[TruthRelation, FeatureRelation | None]]],
+                 miss_cause: Callable[[TruthRelation, FeatureRelation | None], str]) -> None:
+    """
+    Scores recall over the truth's disrupted genes, each given as its truth relations with the nearest matching flank
+    of each: one relation, or the two pieces of a split gene. A gene is found when eris disrupts any of them, a piece
+    whose own effect is not scored included; a missed gene is keyed and tagged by its longer scored piece, the one a
+    gene caller can see.
+    """
+    for pieces in genes:
+        scored = [(t, nearest) for t, nearest in pieces if t.effect == 'disrupted']
+        if not scored:
+            continue
+        if any(t.piece for t, _ in pieces):
+            effect.pieces_disrupted += len(scored)
+            effect.pieces_found += sum(_disrupts(nearest) for _, nearest in scored)
+        effect.truth_disrupted += 1
+        if any(_disrupts(nearest) for _, nearest in pieces):
+            effect.truth_found += 1
+            continue
+        effect.false_negatives += 1
+        t, nearest = max(scored, key=lambda p: p[0].end - p[0].start)
+        effect.errors.append(('FN', t.key, miss_cause(t, nearest)))
+
+
 def score_relations(truths: list[TruthRelation], loci: list, groups: dict[str, str],
                     place: Callable[[str], list[Placement]], reach_loci: list | None = None,
                     genes: Iterable[str] = (), cover: Callable[[object], list[Placement]] | None = None,
@@ -443,23 +483,23 @@ def score_relations(truths: list[TruthRelation], loci: list, groups: dict[str, s
     copies = set(copies) if copies is not None else {t.is_copy for t in truths}
     _score_calls(score.effect, truths, copies, per_locus, covers, place)
     all_genes = {*genes, *(f.relation.feature.id for f in flanks)}
+
+    def miss_cause(t: TruthRelation, nearest: FeatureRelation | None) -> str:
+        # The gene eris reports, else any gene it called on the CDS
+        on_cds = [p for g in ([nearest.feature.id] if nearest else all_genes) for p in place(g) if matches(p, t)]
+        group_covers = [covers[i] for i, locus in enumerate(loci) if locus_group(locus, groups) == t.group]
+        return effect_cause(t.is_copy, t.side, on_cds, t, _ends(t.is_copy, t.side, group_covers))
+
+    # Each disrupted gene: one truth relation, or the pieces of a split gene (an unscored one too), with the nearest
+    # matching flank of each
+    disrupted: dict[object, list[tuple[TruthRelation, FeatureRelation | None]]] = {}
     for t in truths:
         matching = matching_flanks(t, flanks, place)
         if matching:
             score.found_any_side.add(t.key)
         nearest = nearest_on_side(t, matching)
-        if t.effect == 'disrupted':
-            score.effect.truth_disrupted += 1
-            if nearest and nearest.effect & DISRUPTING:
-                score.effect.truth_found += 1
-            else:
-                score.effect.false_negatives += 1
-                # The gene eris reports, else any gene it called on the CDS
-                on_cds = [p for g in ([nearest.feature.id] if nearest else all_genes)
-                          for p in place(g) if matches(p, t)]
-                group_covers = [covers[i] for i, locus in enumerate(loci) if locus_group(locus, groups) == t.group]
-                cause = effect_cause(t.is_copy, t.side, on_cds, t, _ends(t.is_copy, t.side, group_covers))
-                score.effect.errors.append(('FN', t.key, cause))
+        if t.effect == 'disrupted' or t.piece:
+            disrupted.setdefault((t.is_copy, t.locus_tag) if t.piece else t, []).append((t, nearest))
         if nearest is None:
             score.misses.add(t.key)
             continue
@@ -470,6 +510,7 @@ def score_relations(truths: list[TruthRelation], loci: list, groups: dict[str, s
         if not any(sequence_agrees(p, t) for p in place(nearest.feature.id) if matches(p, t)):
             score.nucleotide_mismatches.add(t.key)
 
+    _score_genes(score.effect, list(disrupted.values()), miss_cause)
     if reach_loci is not None:
         reach_flanks = [f for locus in reach_loci for f in read_flanks(locus, groups)]
         score.budget_misses = {t.key for t in truths if t.key in score.misses
@@ -521,13 +562,16 @@ def effect_report(effect: EffectScore) -> list[str]:
     """The effect's confusion matrix, precision, recall and F1, and each error by cause."""
     causes = effect.causes()
     return [
-        "effect, TRUNCATED counting as DISRUPTED (FN counts truth relations, the other cells reported flanks):",
+        "effect, TRUNCATED counting as DISRUPTED (FN counts truth relations, or genes where the truth splits them into"
+        " pieces; the other cells reported flanks):",
         "                   truth disrupted  truth none",
         f"  eris disrupted   {effect.true_positives:15}  {effect.false_positives:10}",
         f"  eris none        {effect.false_negatives:15}  {effect.true_negatives:10}",
         f"  precision {effect.true_positives}/{effect.true_positives + effect.false_positives} = "
-        f"{effect.precision:.3f}  recall {effect.truth_found}/{effect.truth_disrupted} = {effect.recall:.3f}  "
-        f"F1 {effect.f1:.3f}",
+        f"{effect.precision:.3f}  recall {effect.truth_found}/{effect.truth_disrupted} = {effect.recall:.3f}"
+        f"{' per disrupted gene' if effect.pieces_disrupted else ''}  F1 {effect.f1:.3f}",
+        *([f"  recall per piece: {effect.pieces_found}/{effect.pieces_disrupted} = {effect.piece_recall:.3f}"]
+          if effect.pieces_disrupted else []),
         *(f"  {kind} by cause: " + ", ".join(f"{c} {n}" for c, n in causes[kind].items()) for kind in ('FP', 'FN')),
         f"  TRUNCATED calls: {effect.truncated}; unscored flanks: {effect.unscored}",
         *(f"    {kind} {cause:10} {key}" for kind, key, cause in sorted(effect.errors)),
