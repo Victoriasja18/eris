@@ -174,16 +174,16 @@ class EffectScore:
     eris's DISRUPTED or TRUNCATED calls against the truth's `disrupted`, a truncation counting as a disruption.
     Precision is over every reported flank whose truth effect is scored; recall is over the truth's disrupted
     relations, so the false negatives count truth relations and the other cells count reported flanks. Where the
-    truth writes a disrupted gene as its two pieces (the synthetic set, #122), recall is per gene instead: the gene is
-    found when eris disrupts the nearest matching flank of either piece, and a miss counts once, keyed and tagged by
-    its longer piece, since a piece a few bp long is too short for any gene caller.
+    truth writes a disrupted gene as its two pieces (the synthetic set, #122), recall is per gene instead, since a
+    piece a few bp long is too short for any gene caller: the gene is found when eris disrupts the nearest matching
+    flank of either piece, and a miss counts once, keyed and tagged by its longer piece.
     """
     true_positives: int = 0
     false_positives: int = 0
     false_negatives: int = 0
     true_negatives: int = 0
-    truth_disrupted: int = 0
-    truth_found: int = 0  # truth disrupted relations whose nearest matching flank eris calls disrupted
+    truth_disrupted: int = 0  # truth disrupted relations, or disrupted genes where the truth splits them
+    truth_found: int = 0  # ... whose nearest matching flank (of either piece) eris calls disrupted
     pieces_disrupted: int = 0  # disrupted pieces of split genes, each counted on its own
     pieces_found: int = 0
     truncated: int = 0  # reported flanks called TRUNCATED
@@ -428,24 +428,31 @@ def _ends(c: ISCopy, side: str, covers: Iterable[list[Placement]]) -> list[int]:
     return [e for is_placements in covers if (e := _eris_end(c, side, is_placements)) is not None]
 
 
+def _disrupts(nearest: FeatureRelation | None) -> bool:
+    return bool(nearest and nearest.effect & DISRUPTING)
+
+
 def _score_genes(effect: EffectScore, genes: list[list[tuple[TruthRelation, FeatureRelation | None]]],
                  miss_cause: Callable[[TruthRelation, FeatureRelation | None], str]) -> None:
     """
     Scores recall over the truth's disrupted genes, each given as its truth relations with the nearest matching flank
-    of each: one relation, or the two pieces of a split gene. A gene is found when eris disrupts any of them; a missed
-    gene is keyed and tagged by its longer piece, the one a gene caller can see.
+    of each: one relation, or the two pieces of a split gene. A gene is found when eris disrupts any of them, a piece
+    whose own effect is not scored included; a missed gene is keyed and tagged by its longer scored piece, the one a
+    gene caller can see.
     """
     for pieces in genes:
-        hits = [bool(nearest and nearest.effect & DISRUPTING) for _, nearest in pieces]
+        scored = [(t, nearest) for t, nearest in pieces if t.effect == 'disrupted']
+        if not scored:
+            continue
         if any(t.piece for t, _ in pieces):
-            effect.pieces_disrupted += len(pieces)
-            effect.pieces_found += sum(hits)
+            effect.pieces_disrupted += len(scored)
+            effect.pieces_found += sum(_disrupts(nearest) for _, nearest in scored)
         effect.truth_disrupted += 1
-        if any(hits):
+        if any(_disrupts(nearest) for _, nearest in pieces):
             effect.truth_found += 1
             continue
         effect.false_negatives += 1
-        t, nearest = max(pieces, key=lambda p: p[0].end - p[0].start)
+        t, nearest = max(scored, key=lambda p: p[0].end - p[0].start)
         effect.errors.append(('FN', t.key, miss_cause(t, nearest)))
 
 
@@ -483,14 +490,15 @@ def score_relations(truths: list[TruthRelation], loci: list, groups: dict[str, s
         group_covers = [covers[i] for i, locus in enumerate(loci) if locus_group(locus, groups) == t.group]
         return effect_cause(t.is_copy, t.side, on_cds, t, _ends(t.is_copy, t.side, group_covers))
 
-    # Each disrupted gene: one truth relation, or the pieces of a split gene, with the nearest matching flank of each
+    # Each disrupted gene: one truth relation, or the pieces of a split gene (an unscored one too), with the nearest
+    # matching flank of each
     disrupted: dict[object, list[tuple[TruthRelation, FeatureRelation | None]]] = {}
     for t in truths:
         matching = matching_flanks(t, flanks, place)
         if matching:
             score.found_any_side.add(t.key)
         nearest = nearest_on_side(t, matching)
-        if t.effect == 'disrupted':
+        if t.effect == 'disrupted' or t.piece:
             disrupted.setdefault((t.is_copy, t.locus_tag) if t.piece else t, []).append((t, nearest))
         if nearest is None:
             score.misses.add(t.key)

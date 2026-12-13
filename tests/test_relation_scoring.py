@@ -257,6 +257,19 @@ def test_a_split_gene_with_neither_piece_called_is_one_miss_tagged_from_its_long
     assert (effect.pieces_found, effect.pieces_disrupted) == (0, 2)
 
 
+def test_a_split_gene_is_found_through_a_piece_whose_own_effect_is_not_scored():
+    # The 5' piece overlaps another target, so its own effect is unknown; it is still a piece of the disrupted gene
+    truths = [truth("upstream", "T1", 1000, 2000, distance=0, effect="disrupted", partial=True, piece="5prime",
+                    scored=False),
+              truth("downstream", "T1", 5000, 5010, distance=0, effect="disrupted", partial=True, piece="3prime")]
+    loci = [locus("ISA", up=[relation("g1", Context.UPSTREAM, 0, effect=Effect.DISRUPTED)])]
+    effect = score_relations(truths, loci, GROUPS, placed(g1=(1000, 2000))).effect
+
+    assert (effect.truth_found, effect.truth_disrupted, effect.errors) == (1, 1, [])
+    # Per piece, only the scored one counts
+    assert (effect.pieces_found, effect.pieces_disrupted) == (0, 1)
+
+
 def test_the_effect_report_gives_per_gene_and_per_piece_recall_only_for_split_genes():
     split = "\n".join(effect_report(EffectScore(truth_disrupted=78, truth_found=60, pieces_disrupted=156,
                                                  pieces_found=80)))
