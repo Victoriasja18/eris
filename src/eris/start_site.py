@@ -50,4 +50,5 @@ def _has_shine_dalgarno(before: bytes) -> bool:
 
 
 def _reverse_complement(sequence: bytes) -> bytes:
+    """`sequence` read on its other strand."""
     return sequence.translate(_COMPLEMENT)[::-1]

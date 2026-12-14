@@ -536,7 +536,7 @@ EFFECT_BENCHMARKS = {
     "synthetic": EffectBenchmark(f"{_SYNTHETIC}.fasta", f"{_SYNTHETIC}_effect_truth.tsv",
                                  f"{_SYNTHETIC}_insertions.bed", f"{_SYNTHETIC}.fasta", synthetic=True),
 }
-# Floors for (precision, recall), at their values when #117 landed; raise them as eris improves. Precision is over
+# Floors for (precision, recall), at their values when #126 landed; raise them as eris improves. Precision is over
 # reported flanks, recall over truth disrupted relations (EffectScore). The open-frame rule (#126, ADR 0010) traded
 # precision for recall: F1 rose from 0.587 to 0.659 on the complete genome, 0.562 to 0.575 fragmented and 0.598 to
 # 0.609 on the real reads, and fell from 0.899 to 0.896 on the synthetic set.
@@ -548,7 +548,7 @@ MIN_EFFECT = {
     # left where scripts/build_synthetic_insertions.py puts the IS near a gene's end, is too short for a gene call.
     # Per piece it is 98 / 156. In all 5 missed genes pyfgs calls no gene on the longer piece, the one a miss is
     # tagged from. Of the 15 false calls, 3 are gene-model and 12 are open-frame calls on intact genes 1-37 bp
-    # from the IS, whose start has no strong Shine-Dalgarno motif (rule)
+    # from the IS, whose start has no strong Shine-Dalgarno motif (rule).
     "synthetic": (91 / 106, 73 / 78),
 }
 # Every false call ('FP', (isoform group, side, eris gene id)) and miss ('FN', (isoform group, side, locus tag)) with
