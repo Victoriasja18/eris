@@ -228,7 +228,30 @@ def test_an_error_with_matching_ends_and_genes_is_the_rule():
 
     assert score.effect.errors == [("FN", ("grpA", "downstream", "T1"), "rule")]
     assert score.effect.causes() == {"FP": dict.fromkeys(EFFECT_CAUSES, 0),
-                                     "FN": {"no-gene": 0, "is-end": 0, "gene-model": 0, "rule": 1}}
+                                     "FN": {**dict.fromkeys(EFFECT_CAUSES, 0), "rule": 1}}
+
+
+def test_a_false_call_with_no_truth_copy_of_its_group_is_no_copy():
+    # The BED has no ISB copy, so eris's ISB call has no truth copy to be right about
+    truths = [truth("upstream", "T1", 1000, 2000)]
+    loci = [locus("ISB", down=[relation("g1", Context.DOWNSTREAM, 10, effect=Effect.DISRUPTED)])]
+    score = score_relations(truths, loci, GROUPS, placed(g1=(9000, 9500)),
+                            cover=lambda lc: [Placement("chr", 8000, 8990, "+", 1.0)])
+
+    assert score.effect.errors == [("FP", ("grpB", "downstream", "g1"), "no-copy")]
+
+
+def test_an_is_read_on_the_other_strand_from_the_bed_is_an_is_strand_error():
+    # eris reads the IS on -, the BED on +: eris's upstream is the truth's downstream, so it calls the wrong side
+    truths = [truth("downstream", "T1", 4950, 6000, effect="disrupted"),
+              truth("upstream", "T2", 1000, 1990)]
+    loci = [locus("ISA", up=[relation("g2", Context.UPSTREAM, 10, effect=Effect.DISRUPTED)],
+                  down=[relation("g1", Context.DOWNSTREAM, 0)])]
+    score = score_relations(truths, loci, GROUPS, placed(g1=(4950, 6000), g2=(1000, 1990)),
+                            cover=lambda lc: [Placement("chr", 2000, 5000, "-", 1.0)])
+
+    assert sorted(score.effect.errors) == [("FN", ("grpA", "downstream", "T1"), "is-strand"),
+                                           ("FP", ("grpA", "upstream", "g2"), "is-strand")]
 
 
 def test_a_split_gene_is_found_when_eris_disrupts_either_piece():

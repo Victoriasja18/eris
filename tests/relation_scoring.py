@@ -12,7 +12,7 @@ each truth IS copy is the nearest of eris's own genes on the reference, and an e
 """
 import csv
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import median
 
@@ -20,7 +20,7 @@ import mappy
 from Bio import SeqIO
 from Bio.Seq import reverse_complement
 
-from eris.constants import Context, Effect
+from eris.constants import Context, Effect, Strand
 from eris.io import gene_id
 from eris.pipeline import FeatureRelation
 
@@ -164,7 +164,9 @@ class Flank:
     relation: FeatureRelation
 
 
-EFFECT_CAUSES = ('no-gene', 'is-end', 'gene-model', 'rule')
+# no-copy: a false call where the truth has no IS copy of its group; is-strand: eris reads the IS on the other strand,
+# so its sides are swapped against the truth's (#125)
+EFFECT_CAUSES = ('no-copy', 'no-gene', 'is-strand', 'is-end', 'gene-model', 'rule')
 EffectKey = tuple[str, str, str]  # (group, side, eris gene id) of a false call, or (group, side, locus tag) of a miss
 
 
@@ -359,15 +361,18 @@ def _eris_end(c: ISCopy, side: str, is_placements: list[Placement]) -> int | Non
 
 
 def effect_cause(c: ISCopy, side: str, genes: list[Placement], cds: TruthRelation | None,
-                 eris_ends: list[int]) -> str:
+                 eris_ends: list[int], eris_strands: Iterable[str]) -> str:
     """
     The cause of a wrong effect on `side` of a truth copy, the first of EFFECT_CAUSES that applies. `genes` are the
-    placements of eris's gene on the truth CDS, `cds` that CDS (None for a call matching no truth relation), and
-    `eris_ends` where eris's IS ends on that side. Each end is the gene's or CDS's end facing the IS: a span crosses
-    an IS end when that end lies past it.
+    placements of eris's gene on the truth CDS, `cds` that CDS (None for a call matching no truth relation),
+    `eris_ends` where eris's IS ends on that side, and `eris_strands` the strands eris reads the IS on over the copy:
+    all of them opposite to the copy's swaps eris's sides. Each end is the gene's or CDS's end facing the IS: a span
+    crosses an IS end when that end lies past it.
     """
     if not genes:
         return 'no-gene'
+    if (strands := set(eris_strands)) and c.strand not in strands:
+        return 'is-strand'
     left = _faces_left(side, c)
     bed_end = c.start if left else c.end
 
@@ -382,8 +387,13 @@ def effect_cause(c: ISCopy, side: str, genes: list[Placement], cds: TruthRelatio
 
 
 def _first_cause(causes: Iterable[str]) -> str:
-    """The first of EFFECT_CAUSES among `causes`; `rule` when there are none, as for a call with no truth copy."""
-    return min(causes, key=EFFECT_CAUSES.index, default='rule')
+    """The first of EFFECT_CAUSES among `causes`; `no-copy` when there are none, as for a call with no truth copy."""
+    return min(causes, key=EFFECT_CAUSES.index, default='no-copy')
+
+
+def _strands(c: ISCopy, covers: Iterable[list[Placement]]) -> set[str]:
+    """The strands eris reads the IS on, over a truth copy."""
+    return {p.strand for is_placements in covers for p in is_placements if _overlaps_copy(p, c)}
 
 
 def _overlaps_copy(p: Placement, c: ISCopy) -> bool:
@@ -396,7 +406,8 @@ def _score_calls(effect: EffectScore, truths: list[TruthRelation], copies: set[I
     Scores eris's effect on every reported flank. A flank matching a truth relation of its group and side takes its
     effect; one matching none takes `none`, unless it lies on a truth IS copy, where the truth cannot say: across an
     end it has no RefSeq CDS to be disrupted, and inside the IS, or on another target, the truth does not score it. A
-    false call matching no truth relation has no CDS, so its cause is `is-end` or `rule`.
+    false call matching no truth relation has no CDS, so its cause is `is-strand`, `is-end` or `rule`, or `no-copy`
+    when the truth has no IS copy of its group.
     """
     for flanks, is_placements in zip(per_locus, covers):
         for f in flanks:
@@ -419,7 +430,8 @@ def _score_calls(effect: EffectScore, truths: list[TruthRelation], copies: set[I
                 cases = [(t.is_copy, [p for p in placements if matches(p, t)], t) for t in matched]
             else:
                 cases = [(c, placements, None) for c in copies if c.group == f.group]
-            cause = _first_cause(effect_cause(c, f.side, genes, cds, _ends(c, f.side, [is_placements]))
+            cause = _first_cause(effect_cause(c, f.side, genes, cds, _ends(c, f.side, [is_placements]),
+                                              _strands(c, [is_placements]))
                                  for c, genes, cds in cases)
             effect.errors.append(('FP', (f.group, f.side, f.relation.feature.id), cause))
 
@@ -488,7 +500,8 @@ def score_relations(truths: list[TruthRelation], loci: list, groups: dict[str, s
         # The gene eris reports, else any gene it called on the CDS
         on_cds = [p for g in ([nearest.feature.id] if nearest else all_genes) for p in place(g) if matches(p, t)]
         group_covers = [covers[i] for i, locus in enumerate(loci) if locus_group(locus, groups) == t.group]
-        return effect_cause(t.is_copy, t.side, on_cds, t, _ends(t.is_copy, t.side, group_covers))
+        return effect_cause(t.is_copy, t.side, on_cds, t, _ends(t.is_copy, t.side, group_covers),
+                            _strands(t.is_copy, group_covers))
 
     # Each disrupted gene: one truth relation, or the pieces of a split gene (an unscored one too), with the nearest
     # matching flank of each
@@ -521,8 +534,16 @@ def score_relations(truths: list[TruthRelation], loci: list, groups: dict[str, s
 IS_CONTEXT = 1000  # bp of contig either side of an IS segment, so its placement tells identical copies apart
 
 
+def _is_strand(contig_on_reference: str, is_on_contig: Strand) -> str:
+    """The strand an IS reads on along the reference, from the contig's strand there and the IS's on the contig."""
+    return '-' if (contig_on_reference == '-') != (is_on_contig == Strand.REVERSE) else '+'
+
+
 def is_cover(genome, placer, groups):
-    """Places a locus's IS segments of its first target's group on the reference, each with the contig around it."""
+    """
+    Places a locus's IS segments of its first target's group on the reference, each with the contig around it. Each
+    placement's strand is the one the IS reads on along the reference.
+    """
 
     def cover(locus):
         group = group_of(locus.targets[0].id, groups)
@@ -531,7 +552,8 @@ def is_cover(genome, placer, groups):
             for seg in target.segments:
                 contig = genome[seg.contig]
                 start, end = max(0, seg.start - IS_CONTEXT), min(len(contig), seg.end + IS_CONTEXT)
-                placements += placer.place_part(bytes(contig[start:end]), seg.start - start, seg.end - start)
+                placements += [replace(p, strand=_is_strand(p.strand, seg.strand))
+                               for p in placer.place_part(bytes(contig[start:end]), seg.start - start, seg.end - start)]
         return placements
 
     return cover
