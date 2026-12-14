@@ -537,58 +537,62 @@ EFFECT_BENCHMARKS = {
                                  f"{_SYNTHETIC}_insertions.bed", f"{_SYNTHETIC}.fasta", synthetic=True),
 }
 # Floors for (precision, recall), at their values when #117 landed; raise them as eris improves. Precision is over
-# reported flanks, recall over truth disrupted relations (EffectScore).
+# reported flanks, recall over truth disrupted relations (EffectScore). The open-frame rule (#126, ADR 0010) traded
+# precision for recall: F1 rose from 0.587 to 0.659 on the complete genome, 0.562 to 0.575 fragmented and 0.598 to
+# 0.609 on the real reads, and fell from 0.899 to 0.896 on the synthetic set.
 MIN_EFFECT = {
-    "complete": (22 / 30, 22 / 45),
-    "fragmented": (20 / 30, 17 / 35),
-    "real": (26 / 42, 26 / 45),
+    "complete": (30 / 46, 30 / 45),
+    "fragmented": (22 / 36, 19 / 35),
+    "real": (28 / 47, 28 / 45),
     # Recall is per disrupted gene (#122), found when eris disrupts either of its two pieces: a piece a few bp long,
     # left where scripts/build_synthetic_insertions.py puts the IS near a gene's end, is too short for a gene call.
-    # Per piece it is 80 / 156. Of the 12 missed genes, 7 are rule errors; in the other 5 pyfgs calls no gene on
-    # the longer piece, the one a miss is tagged from. The 3 false calls are gene-model
-    "synthetic": (72 / 75, 66 / 78),
+    # Per piece it is 98 / 156. In all 5 missed genes pyfgs calls no gene on the longer piece, the one a miss is
+    # tagged from. Of the 15 false calls, 3 are gene-model and 12 are open-frame calls on intact genes 1-37 bp
+    # from the IS, whose start has no strong Shine-Dalgarno motif (rule)
+    "synthetic": (91 / 106, 73 / 78),
 }
 # Every false call ('FP', (isoform group, side, eris gene id)) and miss ('FN', (isoform group, side, locus tag)) with
 # its cause, one of EFFECT_CAUSES. A new error fails, and so does a fixed one or one whose cause changes, until this
 # table is updated.
-# The literature loci: fimB (Totsika et al. 2011) at ISEc53 is a miss on every assembly. pyfgs starts its 3' piece,
-# EC958_RS25080, 48 bp past the IS (gene-model) and calls no gene for the 198 bp 5' piece, EC958_RS25065 (no-gene),
-# though on the real reads it does find the 5' piece. catB4 (same paper) at IS26_7, EC958_RS26485, is a no-gene miss
-# on the complete genome and a gene-model miss on the real reads; the simulated reads cover the chromosome only.
+# The literature loci: fimB (Totsika et al. 2011) at ISEc53 is a hit on every assembly since #126. pyfgs starts its
+# 3' piece, EC958_RS25080, 48 bp past the IS, and the open-frame rule disrupts it; it calls no gene for the 198 bp 5'
+# piece, EC958_RS25065 (no-gene), though on the real reads it does find the 5' piece. catB4 (same paper) at IS26_7,
+# EC958_RS26485, is a no-gene miss on the complete genome and a gene-model miss on the real reads; the simulated reads
+# cover the chromosome only.
 # tssM (Cummins et al. 2023) at ISEc12_3, EC958_RS15715 and EC958_RS15730, is a hit everywhere: it must stay out.
 KNOWN_EFFECT_ERRORS = {
     "complete": {
-        ("FN", ("IS1A", "downstream", "EC958_RS12310"), "rule"),
         ("FN", ("IS1A", "upstream", "EC958_RS30185"), "no-gene"),
         ("FN", ("IS26", "downstream", "EC958_RS26485"), "no-gene"),
         ("FN", ("IS26", "downstream", "EC958_RS29660"), "no-gene"),
-        ("FN", ("IS3411", "upstream", "EC958_RS28880"), "rule"),
         ("FN", ("IS609", "downstream", "EC958_RS10865"), "is-strand"),
         ("FN", ("IS609", "upstream", "EC958_RS10860"), "is-strand"),
         ("FN", ("IS609", "upstream", "EC958_RS27125"), "no-gene"),
         ("FN", ("IS682", "upstream", "EC958_RS30005"), "rule"),
-        ("FN", ("ISEc12", "downstream", "EC958_RS07600"), "rule"),
-        ("FN", ("ISEc12", "downstream", "EC958_RS11780"), "rule"),
         ("FN", ("ISEc22", "downstream", "EC958_RS29550"), "no-gene"),
         ("FN", ("ISEc23", "downstream", "EC958_RS01090"), "no-gene"),
         ("FN", ("ISEc23", "downstream", "EC958_RS11750"), "no-gene"),
         ("FN", ("ISEc38", "downstream", "EC958_RS27210"), "rule"),
-        ("FN", ("ISEc52", "upstream", "EC958_RS17890"), "rule"),
-        ("FN", ("ISEc52", "upstream", "EC958_RS25035"), "gene-model"),
         ("FN", ("ISEc53", "downstream", "EC958_RS25065"), "no-gene"),
-        ("FN", ("ISEc53", "upstream", "EC958_RS25080"), "gene-model"),
-        ("FN", ("ISEc9", "upstream", "EC958_RS24660"), "gene-model"),
         ("FN", ("ISEc9", "upstream", "EC958_RS29475"), "no-gene"),
         ("FN", ("ISSen10", "downstream", "EC958_RS20820"), "gene-model"),
         ("FN", ("ISSen10", "upstream", "EC958_RS20825"), "rule"),
+        ("FP", ("IS1A", "downstream", "HG941719.1_121154_121318"), "rule"),
+        ("FP", ("IS1A", "downstream", "HG941719.1_67687_68160"), "rule"),
         ("FP", ("IS200", "downstream", "HG941718.1_2140034_2142442"), "gene-model"),
+        ("FP", ("IS21", "downstream", "HG941718.1_4174702_4175097"), "rule"),
         ("FP", ("IS26", "downstream", "HG941719.1_104810_105502"), "gene-model"),
+        ("FP", ("ISEc12", "downstream", "HG941718.1_4974434_4974547"), "rule"),
         ("FP", ("ISEc12", "upstream", "HG941718.1_4971627_4971881"), "is-end"),
+        ("FP", ("ISEc20", "downstream", "HG941718.1_2250432_2250710"), "rule"),
+        ("FP", ("ISEc20", "upstream", "HG941718.1_2248647_2248880"), "rule"),
+        ("FP", ("ISEc23", "upstream", "HG941719.1_133863_134918"), "rule"),
         ("FP", ("ISEc49", "downstream", "HG941718.1_4160353_4160985"), "no-copy"),
         ("FP", ("ISEc49", "downstream", "HG941718.1_4161807_4162394"), "no-copy"),
         ("FP", ("ISEc49", "upstream", "HG941718.1_4161108_4161491"), "no-copy"),
         ("FP", ("ISEc49", "upstream", "HG941718.1_4163445_4164032"), "no-copy"),
         ("FP", ("ISEc52", "downstream", "HG941718.1_4944364_4944777"), "gene-model"),
+        ("FP", ("ISEc9", "upstream", "HG941719.1_38750_38980"), "rule"),
     },
     "fragmented": {
         ("FN", ("IS100", "upstream", "EC958_RS30525"), "no-gene"),
@@ -605,13 +609,15 @@ KNOWN_EFFECT_ERRORS = {
         ("FN", ("ISEc52", "upstream", "EC958_RS17890"), "rule"),
         ("FN", ("ISEc52", "upstream", "EC958_RS25035"), "gene-model"),
         ("FN", ("ISEc53", "downstream", "EC958_RS25065"), "no-gene"),
-        ("FN", ("ISEc53", "upstream", "EC958_RS25080"), "gene-model"),
-        ("FN", ("ISEc9", "upstream", "EC958_RS24660"), "gene-model"),
         ("FN", ("ISSen10", "downstream", "EC958_RS20820"), "gene-model"),
         ("FN", ("ISSen10", "upstream", "EC958_RS20825"), "rule"),
         ("FP", ("IS200", "downstream", "1244018_138_395"), "is-end"),
+        ("FP", ("IS21", "downstream", "1244656_15410_15805"), "rule"),
+        ("FP", ("IS3411", "downstream", "1245106_3433_3738"), "rule"),
         ("FP", ("IS600", "upstream", "1243600_194_367"), "rule"),
         ("FP", ("ISEc12", "upstream", "1233030_2_316"), "is-end"),
+        ("FP", ("ISEc20", "downstream", "1244402_15234_15512"), "rule"),
+        ("FP", ("ISEc20", "upstream", "1244402_17064_17297"), "rule"),
         ("FP", ("ISEc22", "upstream", "1242486_1_270"), "rule"),
         ("FP", ("ISEc49", "downstream", "1244656_1061_1693"), "no-copy"),
         ("FP", ("ISEc49", "downstream", "1244656_2515_3102"), "no-copy"),
@@ -625,7 +631,6 @@ KNOWN_EFFECT_ERRORS = {
         ("FN", ("IS1A", "upstream", "EC958_RS30185"), "no-gene"),
         ("FN", ("IS26", "downstream", "EC958_RS26485"), "gene-model"),
         ("FN", ("IS26", "upstream", "EC958_RS26205"), "rule"),
-        ("FN", ("IS3411", "upstream", "EC958_RS28880"), "rule"),
         ("FN", ("IS609", "downstream", "EC958_RS10865"), "is-strand"),
         ("FN", ("IS609", "upstream", "EC958_RS10860"), "is-strand"),
         ("FN", ("IS609", "upstream", "EC958_RS27125"), "no-gene"),
@@ -636,16 +641,18 @@ KNOWN_EFFECT_ERRORS = {
         ("FN", ("ISEc23", "downstream", "EC958_RS11750"), "gene-model"),
         ("FN", ("ISEc38", "downstream", "EC958_RS27210"), "rule"),
         ("FN", ("ISEc52", "upstream", "EC958_RS17890"), "rule"),
-        ("FN", ("ISEc53", "upstream", "EC958_RS25080"), "gene-model"),
         ("FN", ("ISEc9", "upstream", "EC958_RS24660"), "gene-model"),
         ("FN", ("ISSen10", "downstream", "EC958_RS20820"), "rule"),
         ("FN", ("ISSen10", "upstream", "EC958_RS20825"), "rule"),
         ("FP", ("IS200", "downstream", "2420946_98_316"), "gene-model"),
+        ("FP", ("IS21", "downstream", "2419960_4558_4953"), "rule"),
         ("FP", ("IS26", "downstream", "2418527_1611_2303"), "gene-model"),
         ("FP", ("IS3411", "downstream", "2420468_1_114"), "rule"),
         ("FP", ("IS600", "upstream", "2419478_18524_18697"), "rule"),
         ("FP", ("ISEc12", "downstream", "2339717_2_106"), "is-end"),
         ("FP", ("ISEc12", "upstream", "2420380_1_165"), "is-end"),
+        ("FP", ("ISEc20", "downstream", "2419762_12570_12848"), "rule"),
+        ("FP", ("ISEc20", "upstream", "2419762_14400_14633"), "rule"),
         ("FP", ("ISEc22", "upstream", "2418702_582_809"), "rule"),
         ("FP", ("ISEc23", "downstream", "2419876_9211_9843"), "rule"),
         ("FP", ("ISEc23", "upstream", "2421212_6881_8077"), "gene-model"),
@@ -660,20 +667,25 @@ KNOWN_EFFECT_ERRORS = {
     "synthetic": {
         # Each miss is a gene, keyed by its longer piece
         ("FN", ("IS10R", "downstream", "EC958_RS05155"), "no-gene"),
-        ("FN", ("IS1N", "downstream", "EC958_RS01340"), "rule"),
-        ("FN", ("IS1N", "downstream", "EC958_RS19005"), "rule"),
-        ("FN", ("IS256", "upstream", "EC958_RS07980"), "rule"),
-        ("FN", ("IS257R1", "downstream", "EC958_RS14940"), "rule"),
         ("FN", ("IS481", "downstream", "EC958_RS14460"), "no-gene"),
-        ("FN", ("IS481", "upstream", "EC958_RS01280"), "rule"),
-        ("FN", ("IS481", "upstream", "EC958_RS11450"), "rule"),
-        ("FN", ("IS679", "downstream", "EC958_RS10725"), "rule"),
         ("FN", ("IS911", "downstream", "EC958_RS06440"), "no-gene"),
         ("FN", ("IS911", "downstream", "EC958_RS22570"), "no-gene"),
         ("FN", ("ISL3", "upstream", "EC958_RS04775"), "no-gene"),
+        ("FP", ("IS10R", "downstream", "HG941718.1_synthetic_626609_627394"), "rule"),
+        ("FP", ("IS256", "downstream", "HG941718.1_synthetic_2632546_2633088"), "rule"),
+        ("FP", ("IS257R1", "downstream", "HG941718.1_synthetic_4343072_4345486"), "rule"),
         ("FP", ("IS257R1", "upstream", "HG941718.1_synthetic_4812731_4814509"), "gene-model"),
+        ("FP", ("IS679", "downstream", "HG941718.1_synthetic_3135773_3138007"), "rule"),
         ("FP", ("IS679", "upstream", "HG941718.1_synthetic_2975549_2976301"), "gene-model"),
+        ("FP", ("IS903", "upstream", "HG941718.1_synthetic_1834887_1835327"), "rule"),
+        ("FP", ("IS903", "upstream", "HG941718.1_synthetic_3871786_3872145"), "rule"),
+        ("FP", ("IS903", "upstream", "HG941718.1_synthetic_4690452_4691222"), "rule"),
+        ("FP", ("IS91", "downstream", "HG941718.1_synthetic_1785779_1786144"), "rule"),
+        ("FP", ("IS91", "downstream", "HG941718.1_synthetic_468399_469526"), "rule"),
         ("FP", ("IS91", "downstream", "HG941718.1_synthetic_4922136_4922291"), "gene-model"),
+        ("FP", ("IS91", "downstream", "HG941718.1_synthetic_818215_819006"), "rule"),
+        ("FP", ("IS911", "downstream", "HG941718.1_synthetic_4909709_4909786"), "rule"),
+        ("FP", ("IS911", "upstream", "HG941718.1_synthetic_1318615_1320216"), "rule"),
     },
 }
 _PLACERS: dict[str, GenePlacer] = {}

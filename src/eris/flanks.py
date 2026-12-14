@@ -11,13 +11,15 @@ import numpy as np
 from eris.constants import Context, Strand
 from eris.graph import AssemblyGraph, Edge, is_self_link
 from eris.interval import Interval, IntervalBatch
-from eris.relation import End, Relation, relate, same_strand
+from eris.relation import End, Relation, StartSite, relate, same_strand
 
 
 # The (start, end) of target alignments on one contig, read along the walk that enters it
 WalkSpans = tuple[tuple[int, int], ...]
 # A gene's frameshift positions on its contig, by its contig and its original index there
 Frameshifts = Callable[[str, int], Sequence[int]]
+# A gene's start site, by its contig and its original index there; None if it has none
+StartSites = Callable[[str, int], Optional[StartSite]]
 
 
 # Classes --------------------------------------------------------------------------------------------------------------
@@ -144,11 +146,12 @@ class FlankSearch:
     BudgetRule). Genes further than `max_distance` from the target are left out wherever they lie (#55), and a gene the
     graph walk reports for one side is not reported again for the other (#54).
     """
-    __slots__ = ('graph', 'genes', 'budget', 'max_distance', 'rule', 'overlap_gene_fraction', 'frameshifts')
+    __slots__ = ('graph', 'genes', 'budget', 'max_distance', 'rule', 'overlap_gene_fraction', 'frameshifts',
+                 'start_sites')
 
     def __init__(self, graph: AssemblyGraph, genes: Mapping[str, IntervalBatch], budget: int,
                  max_distance: Optional[int], rule: BudgetRule, overlap_gene_fraction: Optional[float] = None,
-                 frameshifts: Optional[Frameshifts] = None):
+                 frameshifts: Optional[Frameshifts] = None, start_sites: Optional[StartSites] = None):
         """
         Args:
             graph: The assembly graph.
@@ -160,6 +163,8 @@ class FlankSearch:
                 target is a piece of the target, skipped without using up the budget (#102); None to skip none.
             frameshifts: Looks up a gene's frameshift positions on its contig, which truncate a gene on the target's
                 own contig near a target end; None for a genome without any.
+            start_sites: Looks up a gene's start site, which disrupts a gene on the target's own contig whose frame
+                runs open from its start back to a target end (#126); None to look up none.
         """
         self.graph = graph
         self.genes = genes
@@ -168,6 +173,7 @@ class FlankSearch:
         self.rule = rule
         self.overlap_gene_fraction = overlap_gene_fraction
         self.frameshifts = frameshifts
+        self.start_sites = start_sites
 
     def search(self, first: TargetSpan, last: Optional[TargetSpan] = None, *,
                branches: Optional[HubBranches] = None) -> Flanks:
@@ -268,8 +274,9 @@ class FlankSearch:
             index, strand = int(original_indices[i]), Strand(genes.strands[i])
             start, end = int(genes.starts[i]), int(genes.ends[i])
             gene = (start, end) if forward else (-end, -start)
+            start_site = self.start_sites(side.contig, index) if self.start_sites else None
             relation = relate(*gene, same_strand(strand, target.strand), upstream=upstream, downstream=downstream,
-                              hops=0, overlap_gene_fraction=self.overlap_gene_fraction)
+                              hops=0, overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
             if relation.context == Context.INSIDE:
                 continue  # a piece of the target, a passenger, skipped without using up the budget (#102)
             if relation.context == Context.OVERLAPPING and (side.contig, index) in reported_upstream:
@@ -281,7 +288,7 @@ class FlankSearch:
             if shifts := (self.frameshifts(side.contig, index) if self.frameshifts else ()):
                 relation = relate(*gene, same_strand(strand, target.strand), upstream=upstream,
                                   downstream=downstream, hops=0, frameshifts=[p if forward else -p for p in shifts],
-                                  overlap_gene_fraction=self.overlap_gene_fraction)
+                                  overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
             found.append(FlankCandidate(side.contig, index, 0, relation))
         return found
 

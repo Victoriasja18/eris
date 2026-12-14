@@ -20,7 +20,8 @@ from eris.hub import Hubs
 from eris.alignment import AlignmentBatch, AlignmentRecord, pooled_identity
 from eris.interval import IntervalBatch, Context, Strand
 from eris.constants import FeatureType, Orientation, Effect, DEFAULT_MAX_FLANK_DISTANCE
-from eris.relation import End, Relation, relate, same_strand
+from eris.relation import End, Relation, StartSite, relate, same_strand
+from eris.start_site import read_start_site
 from eris.copy_number import CopyNumber, assign_copy_numbers
 from eris.locus_ends import Ends, LocusEnds
 
@@ -236,7 +237,7 @@ class LocusBuilder:
     identifies flanking and passenger genes for each identified locus.
     """
     __slots__ = ('topology_engine', 'genome', 'target_feature_type', 'locus_tolerance', 'features', 'genes',
-                 'gene_intervals', 'alignments', 'flank_search', 'hubs', 'overlap_gene_fraction')
+                 'gene_intervals', 'alignments', 'flank_search', 'hubs', 'overlap_gene_fraction', 'start_sites')
 
     def __init__(self, topology_engine: 'TopologyEngine', genome: 'GenomeAssembly',
                  target_feature_type: FeatureType = FeatureType.CDS,
@@ -245,7 +246,8 @@ class LocusBuilder:
                  genes: dict[str, list[Gene]] = None,
                  max_flank_distance: Optional[int] = DEFAULT_MAX_FLANK_DISTANCE,
                  gene_intervals: Optional[dict[str, IntervalBatch]] = None,
-                 overlap_gene_fraction: Optional[float] = None):
+                 overlap_gene_fraction: Optional[float] = None,
+                 start_sites: Optional[dict[str, list[StartSite]]] = None):
         """
         Initialize the LocusBuilder.
 
@@ -265,6 +267,8 @@ class LocusBuilder:
                 target is the target's own gene: a passenger is INSIDE it, not disrupted, and a flank is skipped as a
                 piece of the target without using up the flank budget (#102). None to leave every crossing gene
                 crossing.
+            start_sites: Each contig's genes' start sites, by their original indices: a hop-0 flank whose frame runs
+                open from its start back to a target end is disrupted (#126). None for no contig's.
         """
         self.topology_engine = topology_engine
         self.overlap_gene_fraction = overlap_gene_fraction
@@ -274,10 +278,11 @@ class LocusBuilder:
         self.features = features or {}
         self.genes = genes or {}
         self.gene_intervals = gene_intervals or {}
+        self.start_sites = start_sites or {}
         self.hubs = Hubs(topology_engine.graph)
         rule = BudgetRule.PER_BRANCH if self._collapse else BudgetRule.SHARED
         self.flank_search = FlankSearch(topology_engine.graph, self.gene_intervals, flank_budget, max_flank_distance,
-                                        rule, overlap_gene_fraction, self._frameshifts)
+                                        rule, overlap_gene_fraction, self._frameshifts, self._start_site)
 
     @property
     def _collapse(self) -> bool:
@@ -385,6 +390,11 @@ class LocusBuilder:
             return []
         # Dynamically fetch the sequence from the genome for the mutation checker
         return [mut.pos for mut in gene.mutations(bytes(self.genome[contig]))]
+
+    def _start_site(self, contig: str, index: int) -> Optional[StartSite]:
+        """The start site of the gene with `index` on `contig`, if it was read."""
+        sites = self.start_sites.get(contig)
+        return sites[index] if sites else None
 
     def _build_local(self, contig: str, alignment_batch: 'AlignmentBatch', gene_intervals: 'IntervalBatch',
                      locus_ends: LocusEnds) -> list['Locus']:
@@ -554,19 +564,23 @@ class Pipeline:
         self._gene_finder = None
 
     def _process_contig(self, contig: tuple[str, Seq]) -> tuple[
-        str, Optional[IntervalBatch], Optional[AlignmentBatch], list[GenomicFeature], list[Gene]]:
-        """Worker function for processing a single contig (Mapping + Gene Calling)."""
+        str, Optional[IntervalBatch], Optional[AlignmentBatch], list[GenomicFeature], list[Gene], list[StartSite]]:
+        """
+        Worker function for processing a single contig (Mapping + Gene Calling). Each gene's start site is read here,
+        once, while the contig's sequence is at hand (#126).
+        """
 
         if not hasattr(self._THREAD_LOCAL, "buf"):
             self._THREAD_LOCAL.buf = ThreadBuffer()
 
-        gene_batch, aln_batch, features, genes = None, None, [], []
+        gene_batch, aln_batch, features, genes, start_sites = None, None, [], [], []
         contig_id, contig_seq = contig
 
         if alns := list(self.target_db.aligner.map(str(contig_seq), buf=self._THREAD_LOCAL.buf)):
             aln_batch = AlignmentBatch.from_mappy(contig_id, len(contig_seq), alns).swap_sides().cull_overlaps()
 
-        if genes := self._gene_finder.find_genes(bytes(contig_seq)):
+        sequence = bytes(contig_seq)
+        if genes := self._gene_finder.find_genes(sequence):
             num_genes = len(genes)
             starts = np.empty(num_genes, dtype=np.int32)
             ends = np.empty(num_genes, dtype=np.int32)
@@ -581,21 +595,23 @@ class Pipeline:
                     type=FeatureType.CDS,
                     segments=[LocationSegment(contig_id, g.start, g.end, Strand(g.strand))]
                 ))
+                start_sites.append(read_start_site(sequence, g.start, g.end, Strand(g.strand)))
 
             gene_batch = IntervalBatch(starts=starts, ends=ends, strands=strands,
                                        original_indices=np.arange(num_genes, dtype=np.int32)).sort()
 
-        return contig_id, gene_batch, aln_batch, features, genes
+        return contig_id, gene_batch, aln_batch, features, genes, start_sites
 
     def __call__(self, genome: 'GenomeAssembly', out: Optional[Any] = None) -> Iterable['Locus']:
         """Runs the full pipeline on a genome assembly."""
-        alignments, gene_intervals, gene_features, gene_cds = {}, {}, {}, {}
+        alignments, gene_intervals, gene_features, gene_cds, start_sites = {}, {}, {}, {}, {}
 
-        for contig_id, g_batch, a_batch, features, genes in self._executor.map(self._process_contig, genome):
+        for contig_id, g_batch, a_batch, features, genes, sites in self._executor.map(self._process_contig, genome):
             if g_batch:
                 gene_intervals[contig_id] = g_batch
                 gene_features[contig_id] = features
                 gene_cds[contig_id] = genes
+                start_sites[contig_id] = sites
                 if out:
                     out.write_global_genes(contig_id, bytes(genome[contig_id]), genes)
             if a_batch:
@@ -614,6 +630,7 @@ class Pipeline:
             max_flank_distance=self.max_flank_distance,
             gene_intervals=gene_intervals,
             overlap_gene_fraction=self.overlap_gene_fraction,
+            start_sites=start_sites,
         )
 
         loci = builder.assemble(alignments, min_coverage=self.min_coverage, min_identity=self.min_identity)

@@ -1,7 +1,7 @@
 import pytest
 
 from eris.constants import Context, Effect, Orientation
-from eris.relation import End, Relation, inside_enough, relate
+from eris.relation import End, Relation, StartSite, inside_enough, relate
 
 C, E = Context, Effect
 # A target from 0 to 100 in its own direction, with both its ends
@@ -89,6 +89,37 @@ def test_a_frameshift_within_5_bp_of_a_target_end_truncates_the_gene(gene, ends,
 def test_a_truncated_gene_inside_the_target_at_the_overlap_gene_fraction_is_inside_and_truncated():
     assert relate(50, 150, True, hops=0, frameshifts=[101], overlap_gene_fraction=0.5, **TARGET) == _relation(
         C.INSIDE, 0, E.TRUNCATED)
+
+
+# An open-frame piece (#126, ADR 0010): a flank whose start faces the target end, its frame open back to it
+OPEN = StartSite(open_reach=50, shine_dalgarno=False)
+
+
+@pytest.mark.parametrize("gene, same_strand, start, hops, expected", [
+    # The 3' piece of a split gene, restarted past the IS: its start faces the end and its frame runs open back to it
+    ((120, 300), True, OPEN, 0, _relation(C.DOWNSTREAM, 20, E.DISRUPTED)),
+    ((-300, -20), False, OPEN, 0, _relation(C.UPSTREAM, 20, E.DISRUPTED, Orientation.OPPOSITE)),
+    ((150, 300), True, OPEN, 0, _relation(C.DOWNSTREAM, 50, E.DISRUPTED)),  # a gap of exactly its open reach
+    ((151, 300), True, OPEN, 0, _relation(C.DOWNSTREAM, 51)),  # an in-frame stop lies between it and the end
+    # A strong Shine-Dalgarno motif before its start marks a real start, so an intact gene
+    ((120, 300), True, StartSite(50, True), 0, _relation(C.DOWNSTREAM, 20)),
+    # Its stop, not its start, faces the end
+    ((120, 300), False, OPEN, 0, _relation(C.DOWNSTREAM, 20, orientation=Orientation.OPPOSITE)),
+    ((-300, -20), True, OPEN, 0, _relation(C.UPSTREAM, 20)),
+    ((120, 300), None, OPEN, 0, _relation(C.DOWNSTREAM, 20, orientation=Orientation.NONE)),
+    # Only at hop 0, like a frameshift: across a link the target's end is not on the gene's contig
+    ((120, 300), True, OPEN, 1, _relation(C.DOWNSTREAM, 20)),
+    # No start site looked up
+    ((120, 300), True, None, 0, _relation(C.DOWNSTREAM, 20)),
+])
+def test_a_flank_whose_frame_runs_open_from_its_start_back_to_the_target_end_is_disrupted(gene, same_strand, start,
+                                                                                         hops, expected):
+    assert relate(*gene, same_strand, hops=hops, start_site=start, **TARGET) == expected
+
+
+def test_an_open_frame_piece_with_a_frameshift_at_the_target_end_is_both_disrupted_and_truncated():
+    assert relate(103, 300, True, hops=0, start_site=OPEN, frameshifts=[104], **TARGET).effect == (
+        E.DISRUPTED | E.TRUNCATED)
 
 
 @pytest.mark.parametrize("same_strand, orientation", [
