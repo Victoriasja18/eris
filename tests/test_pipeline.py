@@ -10,6 +10,7 @@ from eris.graph import AssemblyGraph, Edge, TopologyEngine
 from eris.interval import IntervalBatch
 from eris.io import GenomeAssembly, format_contig_path
 from eris.pipeline import LocusBuilder, Locus, GenomicFeature, LocationSegment
+from eris.relation import StartSite
 
 
 def _batch(rows, strands=None):
@@ -660,6 +661,24 @@ def test_a_frameshift_within_5_bp_of_a_target_end_truncates_a_passenger_and_a_ho
         ("gene_ctgA_1", "INSIDE", Effect.TRUNCATED),
         ("gene_ctgA_2", "DOWNSTREAM" if strand == Strand.FORWARD else "UPSTREAM", Effect.TRUNCATED),
         ("gene_ctgA_3", "DOWNSTREAM" if strand == Strand.FORWARD else "UPSTREAM", Effect.NONE)]
+
+
+@pytest.mark.parametrize("strand", [Strand.FORWARD, Strand.REVERSE])
+def test_a_hop_0_flank_whose_frame_runs_open_from_its_start_back_to_the_target_end_is_disrupted(strand):
+    # The IS runs from 400 to 600. Of the flanks 20 bp from it, only the first starts facing it with its frame open
+    # back to it and no Shine-Dalgarno motif (#126); the second's frame closes 10 bp back. Further out, the third
+    # faces away and the fourth has a motif
+    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [
+        (100, 200, Strand.FORWARD, []), (200, 380, Strand.REVERSE, []), (620, 800, Strand.FORWARD, []),
+        (820, 900, Strand.REVERSE, []), (900, 1000, Strand.FORWARD, [])]}, flank_budget=3, start_sites={"ctgA": [
+            StartSite(500, False), StartSite(50, False), StartSite(10, False), StartSite(500, False),
+            StartSite(500, True)]})
+
+    [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS], [strand])})
+
+    assert sorted((r.feature.id, r.distance_bp, r.effect) for r in locus.upstream_flanks + locus.downstream_flanks) == [
+        ("gene_ctgA_1", 200, Effect.NONE), ("gene_ctgA_2", 20, Effect.DISRUPTED), ("gene_ctgA_3", 20, Effect.NONE),
+        ("gene_ctgA_4", 220, Effect.NONE), ("gene_ctgA_5", 300, Effect.NONE)]
 
 
 def test_a_crossing_gene_with_a_frameshift_at_the_target_end_is_both_disrupted_and_truncated():

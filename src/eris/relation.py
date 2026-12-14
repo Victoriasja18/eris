@@ -28,6 +28,20 @@ class End(NamedTuple):
     runs_on: int = 0
 
 
+class StartSite(NamedTuple):
+    """
+    What a gene's sequence says about its start codon, read on the gene's strand (#126, ADR 0010).
+
+    Attributes:
+        open_reach: The furthest in bp a target end can lie back from the start codon with no whole in-frame stop
+            codon between them: the gene's frame runs open that far back.
+        shine_dalgarno: Whether a strong Shine-Dalgarno motif ends 5-10 bp before the start codon, the mark of a real
+            start.
+    """
+    open_reach: int
+    shine_dalgarno: bool
+
+
 class Relation(NamedTuple):
     """
     How one gene stands to one target.
@@ -47,7 +61,8 @@ class Relation(NamedTuple):
 
 # Functions ------------------------------------------------------------------------------------------------------------
 def relate(start: int, end: int, same_strand: Optional[bool], *, upstream: Optional[End], downstream: Optional[End],
-           hops: int, frameshifts: Iterable[int] = (), overlap_gene_fraction: Optional[float] = None) -> Relation:
+           hops: int, frameshifts: Iterable[int] = (), overlap_gene_fraction: Optional[float] = None,
+           start_site: Optional[StartSite] = None) -> Relation:
     """
     The relation of a gene from `start` to `end` to a target, both read in the target's direction.
 
@@ -63,6 +78,9 @@ def relate(start: int, end: int, same_strand: Optional[bool], *, upstream: Optio
             only at hop 0: across a link, the target's ends are not on the gene's contig (ADR 0007).
         overlap_gene_fraction: A gene crossing an end with at least this fraction of its length inside the target is
             the target's own gene, so it is inside, not disrupted (#102); None to leave every crossing gene crossing.
+        start_site: The gene's start site, or None if not looked up. A gene past an end whose start faces it, whose
+            frame runs open back to it and whose start has no Shine-Dalgarno motif is the 3' piece of a gene the
+            insertion split, restarted past it, so it is DISRUPTED; only at hop 0, like a frameshift (#126, ADR 0010).
 
     Returns:
         A gene past an end is UPSTREAM or DOWNSTREAM of it. A gene crossing an end is OVERLAPPING_START,
@@ -86,6 +104,8 @@ def relate(start: int, end: int, same_strand: Optional[bool], *, upstream: Optio
             else:
                 effect = Effect.DISRUPTED
 
+    if hops == 0 and _open_frame_piece(context, distance, same_strand, start_site):
+        effect = Effect.DISRUPTED
     if hops == 0 and _near_an_end(frameshifts, upstream, downstream):
         effect = Effect.TRUNCATED if effect == Effect.NONE else effect | Effect.TRUNCATED
 
@@ -125,6 +145,18 @@ def _inside_bp(start: int, end: int, upstream: Optional[End], downstream: Option
     low = upstream.at - upstream.runs_on if upstream is not None else start
     high = downstream.at + downstream.runs_on if downstream is not None else end
     return min(high, end) - max(low, start)
+
+
+def _open_frame_piece(context: Context, distance: int, same_strand: Optional[bool],
+                      start_site: Optional[StartSite]) -> bool:
+    """
+    Whether a gene past an end, `distance` bp from it, is a 3' piece restarted past it: its start faces the end, its
+    frame runs open back to it, and its start has no Shine-Dalgarno motif.
+    """
+    if start_site is None or same_strand is None or start_site.shine_dalgarno or distance > start_site.open_reach:
+        return False
+    # Read in the target's direction, a gene on the target's strand starts at its upstream end
+    return context == Context.DOWNSTREAM if same_strand else context == Context.UPSTREAM
 
 
 def _near_an_end(frameshifts: Iterable[int], upstream: Optional[End], downstream: Optional[End]) -> bool:
