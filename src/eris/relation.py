@@ -30,8 +30,7 @@ class End(NamedTuple):
 
 class StartSite(NamedTuple):
     """
-    What a gene's sequence says about its start codon, read on the gene's strand (#126, ADR 0010), for a flank at any
-    hop (#131).
+    What a gene's sequence says about its start codon, read on the gene's strand (#126, ADR 0010).
 
     Attributes:
         open_reach: The furthest in bp a target end can lie back from the start codon with no whole in-frame stop
@@ -82,9 +81,8 @@ def relate(start: int, end: int, same_strand: Optional[bool], *, upstream: Optio
         start_site: The gene's start site, or None if not looked up. A gene past an end whose start faces it, whose
             frame runs open back to it and whose start has no Shine-Dalgarno motif is the 3' piece of a gene the
             insertion split, restarted past it, so it is DISRUPTED (#126, ADR 0010). Unlike a frameshift, this holds
-            at any hop: the open reach is read on the gene's own contig and stops at its edge, so across a link the gap
-            fits it only where the end lies on that contig in walk coordinates, the open stretch then checked there
-            (#131).
+            at any hop (#131): the open reach stops at the gene's contig's edge, so across a link the rule fires only
+            where the target's end lies on the gene's own contig, and the open stretch it relies on is checked there.
 
     Returns:
         A gene past an end is UPSTREAM or DOWNSTREAM of it. A gene crossing an end is OVERLAPPING_START,

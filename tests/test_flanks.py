@@ -753,6 +753,21 @@ def test_a_skipped_or_too_distant_gene_is_never_looked_up_for_frameshifts():
 
 
 # Open-frame pieces: DISRUPTED at any hop (#126, #131, ADR 0010) ------------------------------------------------------
+def _across_link_flank(side, entry, strand, start_site):
+    """
+    The one flank on `side` of a '+' target that runs on 50 bp past ctgA's end (or, upstream, its start), so the walk
+    enters ctgB, on `entry`, at -50: ctgB's gene, on `strand`, lies 60 bp along it in the walk's direction, 10 bp past
+    the target's end.
+    """
+    exit_strand, span, beyond = ((F, (800, 1000), "beyond_downstream") if side == "downstream"
+                                 else (R, (0, 200), "beyond_upstream"))
+    gene = (60, 400) if entry == F else (600, 940)
+    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", exit_strand, "ctgB", entry)],
+                     {"ctgB": [(*gene, strand)]}, start_sites={("ctgB", 0): start_site})
+    [flank] = getattr(search.search(TargetSpan("ctgA", *span, F, **{beyond: 50})), side)
+    return flank
+
+
 @pytest.mark.parametrize("side, entry", [("downstream", F), ("downstream", R), ("upstream", F), ("upstream", R)])
 @pytest.mark.parametrize("open_reach, faces, effect", [
     # Its start faces the IS, 10 bp away, and its frame runs open back to it: the 3' piece of a split gene
@@ -765,30 +780,15 @@ def test_a_skipped_or_too_distant_gene_is_never_looked_up_for_frameshifts():
 ])
 def test_a_flank_across_a_link_whose_frame_runs_open_from_its_start_back_to_the_target_end_is_disrupted(
         side, entry, open_reach, faces, effect):
-    # The target runs on 50 bp past ctgA's end (or, upstream, its start), so the walk enters ctgB at -50 and a gene
-    # 60 bp along it in the walk's direction lies 10 bp past the target's end. Read along the walk the gene is on '+'
-    # when its start faces the IS, both downstream (target on '+') and upstream (target on '-'), so on ctgB it is on
-    # the strand ctgB is entered on
-    exit_strand, span, beyond = ((F, (800, 1000), "beyond_downstream") if side == "downstream"
-                                 else (R, (0, 200), "beyond_upstream"))
-    gene = (60, 400) if entry == F else (600, 940)
+    # Read along the walk the gene is on '+' when its start faces the IS, both downstream (target on '+') and upstream
+    # (target on '-'), so on ctgB it is on the strand ctgB is entered on
     strand = entry if faces else (R if entry == F else F)
-    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", exit_strand, "ctgB", entry)],
-                     {"ctgB": [(*gene, strand)]}, start_sites={("ctgB", 0): StartSite(open_reach, False)})
 
-    [flank] = getattr(search.search(TargetSpan("ctgA", *span, F, **{beyond: 50})), side)
+    flank = _across_link_flank(side, entry, strand, StartSite(open_reach, False))
 
     assert (flank.hops, flank.relation.distance_bp, flank.relation.effect) == (1, 10, effect)
 
 
 @pytest.mark.parametrize("side, entry", [("downstream", F), ("upstream", R)])
 def test_a_flank_across_a_link_whose_start_has_a_shine_dalgarno_motif_is_not_disrupted(side, entry):
-    exit_strand, span, beyond = ((F, (800, 1000), "beyond_downstream") if side == "downstream"
-                                 else (R, (0, 200), "beyond_upstream"))
-    gene = (60, 400) if entry == F else (600, 940)
-    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", exit_strand, "ctgB", entry)],
-                     {"ctgB": [(*gene, entry)]}, start_sites={("ctgB", 0): StartSite(60, True)})
-
-    [flank] = getattr(search.search(TargetSpan("ctgA", *span, F, **{beyond: 50})), side)
-
-    assert flank.relation.effect == Effect.NONE
+    assert _across_link_flank(side, entry, entry, StartSite(60, True)).relation.effect == Effect.NONE
