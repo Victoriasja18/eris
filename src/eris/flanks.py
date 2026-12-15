@@ -318,6 +318,9 @@ class FlankSearch:
         in_targets = _inside_targets(walk_starts, walk_ends, targets) if targets else np.zeros(n, dtype=bool)
         # The walk runs downstream in the target's direction, or upstream against it
         downstream = side.context == Context.DOWNSTREAM
+        # Genes are read along the walk, so the target is too: on '+' downstream and '-' upstream, whichever strand it
+        # has on its own contig (#129)
+        target_strand = Strand.FORWARD if downstream else Strand.REVERSE
 
         nearest: list[tuple[int, Relation]] = []  # (gene, relation) of the first genes outside the target, to budget
         for k in range(n):
@@ -329,7 +332,7 @@ class FlankSearch:
             # Relative to the target's end, along the walk
             gene_start, gene_end = int(walk_starts[k]) + int(start), int(walk_ends[k]) + int(start)
             gene_strand = Strand(genes.strands[i] if forward else -genes.strands[i])
-            same = same_strand(gene_strand, side.target.strand)
+            same = same_strand(gene_strand, target_strand)
             if downstream:
                 relation = relate(gene_start, gene_end, same, upstream=None, downstream=End(0), hops=hops,
                                   overlap_gene_fraction=self.overlap_gene_fraction)
