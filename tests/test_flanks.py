@@ -5,24 +5,28 @@ from eris.constants import Context, Effect, Orientation, Strand
 from eris.flanks import Branch, BudgetRule, FlankSearch, HubBranches, TargetSpan
 from eris.graph import AssemblyGraph, Edge, circular_contigs
 from eris.interval import IntervalBatch
+from eris.relation import StartSite
 
 PER_BRANCH, SHARED = BudgetRule.PER_BRANCH, BudgetRule.SHARED
 F, R = Strand.FORWARD, Strand.REVERSE
 
 
 def _search(lengths, edges, genes, budget=1, rule=SHARED, max_distance=None, overlap_gene_fraction=None,
-            frameshifts=None):
+            frameshifts=None, start_sites=None):
     """
-    genes: contig -> [(start, end)] of its genes on '+', in start order. Circular contigs are found from `edges`.
+    genes: contig -> [(start, end)] of its genes on '+', or [(start, end, strand)], in start order. Circular contigs
+        are found from `edges`.
     frameshifts: (contig, gene index) -> the gene's frameshift positions.
+    start_sites: (contig, gene index) -> the gene's start site.
     """
     graph = AssemblyGraph(edges, lengths, circular_contigs(edges))
-    batches = {c: IntervalBatch(np.array([s for s, _ in spans]), np.array([e for _, e in spans]),
-                                np.array([F] * len(spans), dtype=np.int8))
+    batches = {c: IntervalBatch(np.array([g[0] for g in spans]), np.array([g[1] for g in spans]),
+                                np.array([g[2] if len(g) > 2 else F for g in spans], dtype=np.int8))
                for c, spans in genes.items()}
-    shifts = frameshifts or {}
+    shifts, sites = frameshifts or {}, start_sites or {}
     return FlankSearch(graph, batches, budget, max_distance, rule, overlap_gene_fraction,
-                       lambda contig, index: shifts.get((contig, index), ()))
+                       lambda contig, index: shifts.get((contig, index), ()),
+                       lambda contig, index: sites.get((contig, index)))
 
 
 def _found(candidates):
@@ -746,3 +750,72 @@ def test_a_skipped_or_too_distant_gene_is_never_looked_up_for_frameshifts():
     search.search(TargetSpan("ctgA", 150, 3050, F))
 
     assert looked_up == [2]
+
+
+# Open-frame pieces: DISRUPTED at any hop (#126, #131, ADR 0010) ------------------------------------------------------
+def _across_link_flank(side, entry, strand, start_site):
+    """
+    The one flank on `side` of a '+' target that runs on 50 bp past ctgA's end (or, upstream, its start), so the walk
+    enters ctgB, on `entry`, at -50: ctgB's gene, on `strand`, lies 60 bp along it in the walk's direction, 10 bp past
+    the target's end.
+    """
+    exit_strand, span, beyond = ((F, (800, 1000), "beyond_downstream") if side == "downstream"
+                                 else (R, (0, 200), "beyond_upstream"))
+    gene = (60, 400) if entry == F else (600, 940)
+    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", exit_strand, "ctgB", entry)],
+                     {"ctgB": [(*gene, strand)]}, start_sites={("ctgB", 0): start_site})
+    [flank] = getattr(search.search(TargetSpan("ctgA", *span, F, **{beyond: 50})), side)
+    return flank
+
+
+@pytest.mark.parametrize("side, entry", [("downstream", F), ("downstream", R), ("upstream", F), ("upstream", R)])
+@pytest.mark.parametrize("open_reach, faces, effect", [
+    # Its start faces the IS, 10 bp away, and its frame runs open back to it: the 3' piece of a split gene
+    (60, True, Effect.DISRUPTED),
+    (10, True, Effect.DISRUPTED),  # a gap of exactly its open reach
+    # An in-frame stop lies between its start and the IS
+    (9, True, Effect.NONE),
+    # Its stop, not its start, faces the IS
+    (60, False, Effect.NONE),
+])
+def test_a_flank_across_a_link_whose_frame_runs_open_from_its_start_back_to_the_target_end_is_disrupted(
+        side, entry, open_reach, faces, effect):
+    # Read along the walk the gene is on '+' when its start faces the IS, both downstream (target on '+') and upstream
+    # (target on '-'), so on ctgB it is on the strand ctgB is entered on
+    strand = entry if faces else (R if entry == F else F)
+
+    flank = _across_link_flank(side, entry, strand, StartSite(open_reach, False))
+
+    assert (flank.hops, flank.relation.distance_bp, flank.relation.effect) == (1, 10, effect)
+
+
+@pytest.mark.parametrize("side, entry", [("downstream", F), ("upstream", R)])
+def test_a_flank_across_a_link_whose_start_has_a_shine_dalgarno_motif_is_not_disrupted(side, entry):
+    assert _across_link_flank(side, entry, entry, StartSite(60, True)).relation.effect == Effect.NONE
+
+
+@pytest.mark.parametrize("open_reach, effect", [(30, Effect.DISRUPTED), (29, Effect.NONE)])
+def test_a_flank_across_a_link_from_where_the_target_ends_at_the_contig_end_is_disrupted_if_open_to_its_edge(
+        open_reach, effect):
+    # The target ends exactly at ctgA's end, so the gene 30 bp into ctgB lies 30 bp past it: the rule fires only if
+    # its frame runs open the whole way back to ctgB's edge, where the target's end lies
+    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F)], {"ctgB": [(30, 300)]},
+                     start_sites={("ctgB", 0): StartSite(open_reach, False)})
+
+    [flank] = search.search(TargetSpan("ctgA", 800, 1000, F)).downstream
+
+    assert (flank.hops, flank.relation.distance_bp, flank.relation.effect) == (1, 30, effect)
+
+
+@pytest.mark.parametrize("open_reach, effect", [(60, Effect.DISRUPTED), (9, Effect.NONE)])
+def test_a_flank_along_a_hub_branch_whose_frame_runs_open_back_to_the_carried_target_end_is_disrupted(
+        open_reach, effect):
+    # The copy along the branch carries 50 bp of target onto b past the link, so b's gene at 60 lies 10 bp past where
+    # that target ends
+    search = _search({"ctgA": 1000, "hub": 1000, "b": 1000}, [Edge("hub", F, "b", F)], {"b": [(60, 400)]},
+                     start_sites={("b", 0): StartSite(open_reach, False)})
+    branches = HubBranches(downstream=(Branch(Edge("hub", F, "b", F), carried=50),))
+
+    [flank] = search.search(TargetSpan("ctgA", 800, 1000, F), branches=branches).downstream
+
+    assert (flank.contig, flank.relation.distance_bp, flank.relation.effect) == ("b", 10, effect)

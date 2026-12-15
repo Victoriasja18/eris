@@ -267,8 +267,8 @@ class LocusBuilder:
                 target is the target's own gene: a passenger is INSIDE it, not disrupted, and a flank is skipped as a
                 piece of the target without using up the flank budget (#102). None to leave every crossing gene
                 crossing.
-            start_sites: Each contig's genes' start sites, by their original indices: a hop-0 flank whose frame runs
-                open from its start back to a target end is disrupted (#126). None for no contig's.
+            start_sites: Each contig's genes' start sites, by their original indices: a flank, at any hop, whose
+                frame runs open from its start back to a target end is disrupted (#126, #131). None for no contig's.
         """
         self.topology_engine = topology_engine
         self.overlap_gene_fraction = overlap_gene_fraction
