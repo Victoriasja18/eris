@@ -30,11 +30,12 @@ class End(NamedTuple):
 
 class StartSite(NamedTuple):
     """
-    What a gene's sequence says about its start codon, read on the gene's strand (#126, ADR 0010).
+    What a gene's sequence says about its start codon, read on the gene's strand (#126, ADR 0010), for a flank at any
+    hop (#131).
 
     Attributes:
         open_reach: The furthest in bp a target end can lie back from the start codon with no whole in-frame stop
-            codon between them: the gene's frame runs open that far back.
+            codon between them: the gene's frame runs open that far back, at most to its contig's edge.
         shine_dalgarno: Whether a strong Shine-Dalgarno motif ends 5-10 bp before the start codon, the mark of a real
             start.
     """
@@ -80,7 +81,10 @@ def relate(start: int, end: int, same_strand: Optional[bool], *, upstream: Optio
             the target's own gene, so it is inside, not disrupted (#102); None to leave every crossing gene crossing.
         start_site: The gene's start site, or None if not looked up. A gene past an end whose start faces it, whose
             frame runs open back to it and whose start has no Shine-Dalgarno motif is the 3' piece of a gene the
-            insertion split, restarted past it, so it is DISRUPTED; only at hop 0, like a frameshift (#126, ADR 0010).
+            insertion split, restarted past it, so it is DISRUPTED (#126, ADR 0010). Unlike a frameshift, this holds
+            at any hop: the open reach is read on the gene's own contig and stops at its edge, so across a link the gap
+            fits it only where the end lies on that contig in walk coordinates, the open stretch then checked there
+            (#131).
 
     Returns:
         A gene past an end is UPSTREAM or DOWNSTREAM of it. A gene crossing an end is OVERLAPPING_START,
@@ -104,7 +108,7 @@ def relate(start: int, end: int, same_strand: Optional[bool], *, upstream: Optio
             else:
                 effect = Effect.DISRUPTED
 
-    if hops == 0 and _open_frame_piece(context, distance, same_strand, start_site):
+    if _open_frame_piece(context, distance, same_strand, start_site):
         effect = Effect.DISRUPTED
     if hops == 0 and _near_an_end(frameshifts, upstream, downstream):
         effect = Effect.TRUNCATED if effect == Effect.NONE else effect | Effect.TRUNCATED

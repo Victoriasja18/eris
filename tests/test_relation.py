@@ -107,8 +107,10 @@ OPEN = StartSite(open_reach=50, shine_dalgarno=False)
     ((120, 300), False, OPEN, 0, _relation(C.DOWNSTREAM, 20, orientation=Orientation.OPPOSITE)),
     ((-300, -20), True, OPEN, 0, _relation(C.UPSTREAM, 20)),
     ((120, 300), None, OPEN, 0, _relation(C.DOWNSTREAM, 20, orientation=Orientation.NONE)),
-    # Only at hop 0, like a frameshift: across a link the target's end is not on the gene's contig
-    ((120, 300), True, OPEN, 1, _relation(C.DOWNSTREAM, 20)),
+    # At any hop: across a link the gap still has to fit its open reach, read on its own contig (#131)
+    ((120, 300), True, OPEN, 1, _relation(C.DOWNSTREAM, 20, E.DISRUPTED)),
+    ((-300, -20), False, OPEN, 2, _relation(C.UPSTREAM, 20, E.DISRUPTED, Orientation.OPPOSITE)),
+    ((151, 300), True, OPEN, 1, _relation(C.DOWNSTREAM, 51)),
     # No start site looked up
     ((120, 300), True, None, 0, _relation(C.DOWNSTREAM, 20)),
 ])

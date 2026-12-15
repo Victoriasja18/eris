@@ -163,8 +163,8 @@ class FlankSearch:
                 target is a piece of the target, skipped without using up the budget (#102); None to skip none.
             frameshifts: Looks up a gene's frameshift positions on its contig, which truncate a gene on the target's
                 own contig near a target end; None for a genome without any.
-            start_sites: Looks up a gene's start site, which disrupts a gene on the target's own contig whose frame
-                runs open from its start back to a target end (#126); None to look up none.
+            start_sites: Looks up a gene's start site, which disrupts a flank, at any hop, whose frame runs open from
+                its start back to the target end (#126, #131); None to look up none.
         """
         self.graph = graph
         self.genes = genes
@@ -322,6 +322,7 @@ class FlankSearch:
         # has on its own contig (#129)
         target_strand = Strand.FORWARD if downstream else Strand.REVERSE
 
+        original_indices = cast(np.ndarray, genes.original_indices)
         nearest: list[tuple[int, Relation]] = []  # (gene, relation) of the first genes outside the target, to budget
         for k in range(n):
             if len(nearest) >= budget:
@@ -333,17 +334,18 @@ class FlankSearch:
             gene_start, gene_end = int(walk_starts[k]) + int(start), int(walk_ends[k]) + int(start)
             gene_strand = Strand(genes.strands[i] if forward else -genes.strands[i])
             same = same_strand(gene_strand, target_strand)
+            # Read on the gene's own strand, so the same whichever strand the walk enters its contig on (#131)
+            start_site = self.start_sites(contig, int(original_indices[i])) if self.start_sites else None
             if downstream:
                 relation = relate(gene_start, gene_end, same, upstream=None, downstream=End(0), hops=hops,
-                                  overlap_gene_fraction=self.overlap_gene_fraction)
+                                  overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
             else:
                 relation = relate(-gene_end, -gene_start, same, upstream=End(0), downstream=None, hops=hops,
-                                  overlap_gene_fraction=self.overlap_gene_fraction)
+                                  overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
             if relation.context != Context.INSIDE:
                 nearest.append((i, relation))
         if self.max_distance is not None:
             nearest = [(i, r) for i, r in nearest if r.distance_bp <= self.max_distance]
-        original_indices = cast(np.ndarray, genes.original_indices)
         unclaimed = [(i, r) for i, r in nearest if (contig, int(original_indices[i])) not in claimed]
         across_origin = contig == side.contig and contig in self.graph.circular
 
