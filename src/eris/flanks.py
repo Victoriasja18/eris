@@ -274,7 +274,7 @@ class FlankSearch:
             index, strand = int(original_indices[i]), Strand(genes.strands[i])
             start, end = int(genes.starts[i]), int(genes.ends[i])
             gene = (start, end) if forward else (-end, -start)
-            start_site = self.start_sites(side.contig, index) if self.start_sites else None
+            start_site = self._start_site(side.contig, index)
             relation = relate(*gene, same_strand(strand, target.strand), upstream=upstream, downstream=downstream,
                               hops=0, overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
             if relation.context == Context.INSIDE:
@@ -291,6 +291,10 @@ class FlankSearch:
                                   overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
             found.append(FlankCandidate(side.contig, index, 0, relation))
         return found
+
+    def _start_site(self, contig: str, index: int) -> Optional[StartSite]:
+        """The start site of the gene with original `index` on `contig`, or None if start sites are not looked up."""
+        return self.start_sites(contig, index) if self.start_sites else None
 
     def _across_link(self, side: _Side, contig: str, strand: Strand, start: int, hops: int, budget: int,
                      claimed: set[tuple[str, int]], targets: WalkSpans = ()
@@ -335,7 +339,7 @@ class FlankSearch:
             gene_strand = Strand(genes.strands[i] if forward else -genes.strands[i])
             same = same_strand(gene_strand, target_strand)
             # Read on the gene's own strand, so the same whichever strand the walk enters its contig on (#131)
-            start_site = self.start_sites(contig, int(original_indices[i])) if self.start_sites else None
+            start_site = self._start_site(contig, int(original_indices[i]))
             if downstream:
                 relation = relate(gene_start, gene_end, same, upstream=None, downstream=End(0), hops=hops,
                                   overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
