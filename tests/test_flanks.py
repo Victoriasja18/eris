@@ -186,14 +186,24 @@ def test_upstream_flank_across_a_link_entered_backwards_counts_the_overlap_once(
     assert _found(flanks.upstream) == [("ctgB", 0, 300, 1)]
 
 
-def test_a_gene_on_a_contig_entered_backwards_is_read_on_its_other_strand():
-    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgB", F, "ctgA", F)], {"ctgA": [(500, 600)],
-                                                                                   "ctgB": [(300, 600)]})
+@pytest.mark.parametrize("target", [F, R])
+@pytest.mark.parametrize("side, entry, orientation", [
+    # Downstream the walk reads the target on '+': a '+' gene on ctgB is on its strand when ctgB is entered on '+'
+    ("downstream", F, Orientation.SAME),
+    ("downstream", R, Orientation.OPPOSITE),
+    # Upstream the walk reads the target on '-', so the same gene is on its strand only when ctgB is entered on '-'
+    ("upstream", F, Orientation.OPPOSITE),
+    ("upstream", R, Orientation.SAME),
+])
+def test_a_flank_across_a_link_is_oriented_against_the_target_as_the_walk_reads_it(target, side, entry, orientation):
+    # The walk leaves ctgA on '+' (by its end) when it runs along ctgA, i.e. downstream of a '+' target or upstream of
+    # a '-' one, and on '-' (by its start) otherwise. It does not depend on which strand ctgA's target is on (#129)
+    exit_strand = F if (side == "downstream") == (target == F) else R
+    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", exit_strand, "ctgB", entry)], {"ctgB": [(300, 600)]})
 
-    flanks = search.search(TargetSpan("ctgA", 0, 200, F))
+    flanks = search.search(TargetSpan("ctgA", 400, 600, target))
 
-    assert [(c.contig, c.relation.orientation) for c in flanks.upstream + flanks.downstream] == [
-        ("ctgB", Orientation.OPPOSITE), ("ctgA", Orientation.SAME)]
+    assert [(c.contig, c.hops, c.relation.orientation) for c in getattr(flanks, side)] == [("ctgB", 1, orientation)]
 
 
 def test_flank_two_links_away_counts_each_overlap_once():
